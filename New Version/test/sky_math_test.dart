@@ -6,6 +6,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:celestify_features/sky/sky_math.dart';
 
 void main() {
+  test('distinguishes daylight and each twilight phase at boundaries', () {
+    expect(skyLight(0), SkyLight.daylight);
+    expect(skyLight(-.001), SkyLight.civilTwilight);
+    expect(skyLight(-6), SkyLight.civilTwilight);
+    expect(skyLight(-6.001), SkyLight.nauticalTwilight);
+    expect(skyLight(-12), SkyLight.nauticalTwilight);
+    expect(skyLight(-12.001), SkyLight.astronomicalTwilight);
+    expect(skyLight(-18), SkyLight.astronomicalTwilight);
+    expect(skyLight(-18.001), SkyLight.night);
+  });
+
   test('J2000, longitude and horizon conventions', () {
     final epoch = DateTime.utc(2000, 1, 1, 12);
     expect(julianDay(epoch), 2451545);

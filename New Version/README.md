@@ -33,8 +33,12 @@ map updates once a second using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.
-You can zoom, change the observer coordinates, and preview up to 24 hours
-before or after the current time. See the bundled catalog attribution.
+You can zoom and change the observer coordinates. Pause the chart or scrub
+in 15-minute steps up to 24 hours either side of the paused time; Live now
+returns to the real clock. The sky background shows the current twilight
+phase. Select an object and open the 24-hour planner for its approximate
+rise, set and highest altitude. Times are UTC even if you enter a location
+far from the device's timezone. See the bundled catalog attribution.
 
 This is an observing aid, not a telescope pointing solution or an exhaustive
 catalog. The coordinates are approximate; atmospheric refraction, terrain,
@@ -46,8 +50,8 @@ and an approximate lunar model, not a live data feed.
 
 Choose JPEG or PNG exposures of the same sky field, at matching dimensions
 and scale, or try the labeled synthetic demo. The stacker detects stars and
-estimates translation and rotation relative to the reference frame before
-blending. It reports frames it could not align. Average is the default for
+estimates translation, rotation, and modest uniform scale changes (within
+about 8%) relative to the reference frame before blending. It reports frames it could not align. Average is the default for
 combining repeated exposures. Brighten and Darken take the maximum and
 minimum channel samples, and Overlay applies a contrast blend in frame order.
 Save the result as a real PNG.
@@ -57,6 +61,38 @@ above 6 megapixels are downsampled for processing and output; the result
 shows that this happened. Input files are limited to 18 MiB each and 70 MiB
 combined. No images are uploaded.
 
-This release does not handle FITS/RAW, lens-distortion correction, changing
-image scale, or calibration frames. Field rotation within a single exposure
+This release does not handle FITS/RAW, lens-distortion correction, large scale changes, mismatched dimensions, or calibration frames. Field rotation within a single exposure
 cannot be undone. Keep the original captures for further processing.
+
+
+## Repeat the web smoke check
+
+Build with `flutter build web --no-web-resources-cdn` and serve `build/web`
+on localhost. In a separate, disposable Chrome profile with a local remote
+debugging port of 9222, run `node qa/web_smoke.mjs` (Node 22+).
+It exercises live/paused time, the real catalog search and the planner,
+and fails if the app makes non-local requests or throws JavaScript errors.
+
+## Android release gates
+
+This is the standalone New Version project, not a drop-in replacement for
+the old APK. Web and Flutter tests alone are not Android release evidence.
+
+- Test install and launch on a low/midrange Android phone and a current
+  Android emulator or phone. Repeat offline, across pause/resume and rotation,
+  and with large system text and TalkBack. Verify map input, pinch, and search.
+- Use real same-field JPEG/PNG exposures from several phones. Test Android's
+  document picker and confirm the exported PNG opens from Files and shares.
+- Profile map scrolling, rendering and battery usage on device; profile
+  peak stacking memory and verify recovery from interruptions.
+- Confirm the application ID and release version before distributing. The
+  prototype uses a separate application ID and a Flutter placeholder icon.
+  Use a genuine upload key and build a signed Android App Bundle; do not
+  submit the current debug-signed release configuration.
+- Verify target API and 16 KB page-size compatibility in the actual bundle,
+  add accurate store disclosures and assets, and pass internal testing before
+  promoting to production. No Play Store upload is part of this project.
+
+References: [Flutter Android release instructions](https://docs.flutter.dev/deployment/android),
+[Google Play target SDK](https://developer.android.com/google/play/requirements/target-sdk),
+and [Android 16 KB compatibility](https://developer.android.com/guide/practices/page-sizes).

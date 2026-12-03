@@ -46,13 +46,14 @@ class StarAlignment {
     this.dx,
     this.dy,
     this.matches,
-    this.rms,
-  );
-  final double cos, sin, dx, dy, rms;
+    this.rms, {
+    this.scale = 1,
+  });
+  final double cos, sin, dx, dy, rms, scale;
   final int matches;
 
-  double x(double x, double y) => cos * x - sin * y + dx;
-  double y(double x, double y) => sin * x + cos * y + dy;
+  double x(double x, double y) => scale * (cos * x - sin * y) + dx;
+  double y(double x, double y) => scale * (sin * x + cos * y) + dy;
 }
 
 /// Detects isolated stellar peaks above the frame's median background.
@@ -144,8 +145,13 @@ List<Star> detectStars(im.Image image) {
 
 typedef _Match = ({Star a, Star b, double squared});
 
-/// Rigid registration: star-pair voting, one-to-one spatial consensus,
-/// least-squares refinement, then an independent acceptance gate.
+// Keep the fit close to the same focal length. Wide zoom and lens changes
+// may require distortion or perspective correction, not just scaling.
+const _minAlignmentScale = .92;
+const _maxAlignmentScale = 1.08;
+
+/// Similarity registration with bounded scale, rotation and translation.
+/// Uses star pairs to propose alignment and a separate inlier check to accept it.
 StarAlignment? alignStars(List<Star> reference, List<Star> input) {
   if (reference.length < 5 || input.length < 5) return null;
   final a = reference.take(38).toList(), b = input.take(38).toList();
@@ -212,17 +218,32 @@ StarAlignment? alignStars(List<Star> reference, List<Star> input) {
       spread += x * x + y * y;
     }
     if (spread / n < 36) return null;
-    final angle = math.atan2(cross, dot),
-        c = math.cos(angle),
-        s = math.sin(angle);
+    // Fit scaled complex coefficients directly; normalizing them would
+    // discard the scale and undo the correction for focus breathing.
+    final c = dot / spread, s = cross / spread;
+    final scale = math.sqrt(c * c + s * s);
+    if (scale < _minAlignmentScale || scale > _maxAlignmentScale) return null;
     final tx = bx - c * ax + s * ay, ty = by - s * ax - c * ay;
     final finalMatches = match(c, s, tx, ty, 1.5);
-    if (finalMatches.length < required) return null;
+    // A scaled fit has an extra degree of freedom. Require an extra star
+    // when the scale correction is appreciable to avoid matching sparse noise.
+    final minMatches = (scale - 1).abs() > .01
+        ? math.max(required, 6)
+        : required;
+    if (finalMatches.length < minMatches) return null;
     final rms = math.sqrt(
       finalMatches.fold(0.0, (sum, m) => sum + m.squared) / finalMatches.length,
     );
     if (rms > 0.95) return null;
-    return StarAlignment(c, s, tx, ty, finalMatches.length, rms);
+    return StarAlignment(
+      c / scale,
+      s / scale,
+      tx,
+      ty,
+      finalMatches.length,
+      rms,
+      scale: scale,
+    );
   }
 
   final candidates = <({Star first, double dx, double dy, double length})>[];
@@ -244,8 +265,14 @@ StarAlignment? alignStars(List<Star> reference, List<Star> input) {
       final len = math.sqrt(dx * dx + dy * dy);
       if (len < 10) continue;
       for (final candidate in candidates) {
-        if ((candidate.length - len).abs() > 1.9) continue;
-        final denom = len * candidate.length;
+        final pairScale = candidate.length / len;
+        // Allow 0.5 pixels of centroid error on either endpoint.
+        final tolerance = 1 / len;
+        if (pairScale < _minAlignmentScale - tolerance ||
+            pairScale > _maxAlignmentScale + tolerance) {
+          continue;
+        }
+        final denom = len * len;
         final c = (dx * candidate.dx + dy * candidate.dy) / denom;
         final s = (dx * candidate.dy - dy * candidate.dx) / denom;
         final tx = candidate.first.x - c * first.x + s * first.y;
@@ -437,7 +464,7 @@ StackResult stackStarFrames(List<StackInput> inputs, StackBlend blend) {
 
   if (used < 2) {
     throw StackingException(
-      'Fewer than two frames aligned. Use the same sky field, scale and dimensions. ${rejected.join(' ')}',
+      'Fewer than two frames aligned. Use the same sky field and image dimensions, with only small changes in zoom. ${rejected.join(' ')}',
     );
   }
   final output = im.Image(width: width, height: height, numChannels: 3);
@@ -471,7 +498,8 @@ void _blend(
   final pixels = frame.getBytes(order: im.ChannelOrder.rgb);
   for (var y = 0; y < height; y++) {
     var sx = t.x(0, y.toDouble()), sy = t.y(0, y.toDouble());
-    for (var x = 0; x < width; x++, sx += t.cos, sy += t.sin) {
+    final stepX = t.scale * t.cos, stepY = t.scale * t.sin;
+    for (var x = 0; x < width; x++, sx += stepX, sy += stepY) {
       if (sx < 0 || sy < 0 || sx > width - 1 || sy > height - 1) continue;
       final xi = sx.floor(), yi = sy.floor(), fx = sx - xi, fy = sy - yi;
       final dx = xi == width - 1 ? 0 : 3, dy = yi == height - 1 ? 0 : width * 3;

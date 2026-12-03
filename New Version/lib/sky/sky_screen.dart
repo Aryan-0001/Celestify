@@ -5,19 +5,26 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'observing_window.dart';
 import 'sky_math.dart';
 
 class SkyScreen extends StatefulWidget {
-  const SkyScreen({super.key});
+  const SkyScreen({super.key, this.clock, this.catalogBundle});
+
+  final DateTime Function()? clock;
+  final AssetBundle? catalogBundle;
 
   @override
   State<SkyScreen> createState() => _SkyScreenState();
 }
 
-class _SkyScreenState extends State<SkyScreen> {
+class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   final _view = TransformationController();
-  DateTime _now = DateTime.now().toUtc();
+  late DateTime _now;
+  DateTime? _previewBase;
   Duration _offset = Duration.zero;
+  DateTime _readClock() => (widget.clock?.call() ?? DateTime.now()).toUtc();
+  DateTime get _mapTime => (_previewBase ?? _now).add(_offset);
   List<SkyObject> _stars = const [];
   List<SkyObject> _deepSky = const [];
   List<SkyObject> _brightDeepSky = const [];
@@ -26,7 +33,7 @@ class _SkyScreenState extends State<SkyScreen> {
   String? _selection;
   String? _loadError;
   bool _loading = true;
-  late final Timer _clock;
+  Timer? _clock;
   double _lat = 28.6139;
   double _lon = 77.2090;
   double _magnitude = 5;
@@ -36,15 +43,102 @@ class _SkyScreenState extends State<SkyScreen> {
   @override
   void initState() {
     super.initState();
+    _now = _readClock();
+    WidgetsBinding.instance.addObserver(this);
     _loadCatalogs();
+    _startClock();
+  }
+
+  void _startClock() {
+    _clock?.cancel();
+    if (_previewBase != null) return;
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      setState(() => _now = DateTime.now().toUtc());
+      setState(() => _now = _readClock());
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_previewBase == null) setState(() => _now = _readClock());
+      _startClock();
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _clock?.cancel();
+    }
+  }
+
+  void _setPreview(Duration offset) {
+    setState(() {
+      _previewBase ??= _readClock();
+      _offset = offset;
+    });
+    _clock?.cancel();
+  }
+
+  void _resumeLive() {
+    setState(() {
+      _previewBase = null;
+      _offset = Duration.zero;
+      _now = _readClock();
+    });
+    _startClock();
+  }
+
+  void _showObservingWindow(SkyObject target) {
+    final start = _mapTime;
+    final window = observingWindow(target, start, _lat, _lon);
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Plan: ${target.name}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('24 hours from ${_utcMinute(start)}'),
+              const SizedBox(height: 12),
+              if (window == null)
+                const Text('No ephemeris for part of this time window.')
+              else ...[
+                Text(
+                  'Highest: ${window.peak.altitude.toStringAsFixed(1)}° at '
+                  '${_utcMinute(window.peak.time)}',
+                ),
+                if (window.peak.altitude <= 0)
+                  const Text('Not above the horizon in this window.'),
+                if (window.peak.altitude > 0 && window.crossings.isEmpty)
+                  const Text('No horizon crossing in this window.'),
+                for (final crossing in window.crossings)
+                  Text(
+                    '${crossing.kind == CrossingKind.rise ? 'Rises' : 'Sets'}: '
+                    '${_utcMinute(crossing.time)}',
+                  ),
+              ],
+              const SizedBox(height: 12),
+              const Text(
+                'Approximate, geometric horizon. Daylight, terrain and weather '
+                'can prevent viewing even when an object is above the horizon.',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
   void dispose() {
-    _clock.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _clock?.cancel();
     _view.dispose();
     super.dispose();
   }
@@ -52,9 +146,10 @@ class _SkyScreenState extends State<SkyScreen> {
   Future<void> _loadCatalogs() async {
     final request = ++_catalogRequest;
     try {
+      final bundle = widget.catalogBundle ?? rootBundle;
       final files = await Future.wait([
-        rootBundle.loadString('assets/sky_stars.json'),
-        rootBundle.loadString('assets/sky_deep_sky.json'),
+        bundle.loadString('assets/sky_stars.json'),
+        bundle.loadString('assets/sky_deep_sky.json'),
       ]);
       final decoded = (jsonDecode(files.first) as List<dynamic>)
           .map((row) => SkyObject.fromHyg(row as List<dynamic>))
@@ -107,12 +202,16 @@ class _SkyScreenState extends State<SkyScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final frame = SkyFrame(_now.add(_offset), _lat, _lon);
+    final frame = SkyFrame(_mapTime, _lat, _lon);
     final bodies = frame.solarSystem();
-    SkyObject? selected = _catalogById[_selection];
+    var target = _catalogById[_selection];
     for (final object in bodies) {
-      if (object.id == _selection) selected = object;
+      if (object.id == _selection) {
+        target = object;
+        break;
+      }
     }
+    final selected = target;
     final selectedPosition = selected == null ? null : frame.position(selected);
     final plotObjects = [
       ...bodies,
@@ -135,6 +234,7 @@ class _SkyScreenState extends State<SkyScreen> {
       if (p.alt >= 0) visible.add((object, p));
     }
     final sunPosition = bodies.isEmpty ? null : frame.position(bodies.first);
+    final light = sunPosition == null ? null : skyLight(sunPosition.alt);
     final clockText = frame.instant
         .toIso8601String()
         .split('.')
@@ -145,6 +245,12 @@ class _SkyScreenState extends State<SkyScreen> {
       appBar: AppBar(
         title: const Text('Sky'),
         actions: [
+          if (selected != null)
+            IconButton(
+              tooltip: 'Open observing planner',
+              onPressed: () => _showObservingWindow(selected),
+              icon: const Icon(Icons.schedule),
+            ),
           IconButton(
             tooltip: 'Search sky objects',
             onPressed: () => _search([...bodies, ..._stars, ..._deepSky]),
@@ -183,7 +289,7 @@ class _SkyScreenState extends State<SkyScreen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        '${_offset == Duration.zero ? 'Live' : 'Time offset'} · $clockText UTC',
+                        '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
                         semanticsLabel: 'Sky time $clockText UTC',
                       ),
                       TextButton.icon(
@@ -198,6 +304,47 @@ class _SkyScreenState extends State<SkyScreen> {
                     ],
                   ),
                 ),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _offset.inMinutes < -1380
+                          ? null
+                          : () =>
+                                _setPreview(_offset - const Duration(hours: 1)),
+                      child: const Text('−1 hour'),
+                    ),
+                    OutlinedButton(
+                      onPressed: _previewBase == null
+                          ? () => _setPreview(Duration.zero)
+                          : _resumeLive,
+                      child: Text(_previewBase == null ? 'Pause' : 'Live now'),
+                    ),
+                    OutlinedButton(
+                      onPressed: _offset.inMinutes > 1380
+                          ? null
+                          : () =>
+                                _setPreview(_offset + const Duration(hours: 1)),
+                      child: const Text('+1 hour'),
+                    ),
+                  ],
+                ),
+                if (_previewBase != null)
+                  SizedBox(
+                    width: 420,
+                    child: Slider(
+                      min: -1440,
+                      max: 1440,
+                      divisions: 192,
+                      value: _offset.inMinutes.toDouble(),
+                      label: '${_offset.inMinutes} minutes',
+                      semanticFormatterCallback: (value) =>
+                          'Preview offset ${value.round()} minutes',
+                      onChanged: (value) =>
+                          _setPreview(Duration(minutes: value.round())),
+                    ),
+                  ),
                 if (_loading) const LinearProgressIndicator(),
                 if (_loadError != null)
                   Center(
@@ -247,7 +394,7 @@ class _SkyScreenState extends State<SkyScreen> {
                             painter: _SkyChart(
                               points: visible,
                               selectedId: _selection,
-                              daylight: (sunPosition?.alt ?? -90) > 0,
+                              light: light,
                             ),
                             child: Semantics(
                               label:
@@ -264,9 +411,9 @@ class _SkyScreenState extends State<SkyScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Center(
                     child: Text(
-                      sunPosition != null && sunPosition.alt > 0
-                          ? 'Sun above horizon. Stars shown by position, not daytime visibility.'
-                          : '${visible.length} plotted above the geometric horizon',
+                      light == SkyLight.daylight
+                          ? 'Daylight · Stars plotted by position, not visibility'
+                          : '${_lightLabel(light)} · ${visible.length} objects above the geometric horizon',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -279,6 +426,7 @@ class _SkyScreenState extends State<SkyScreen> {
                       position: selectedPosition,
                       equatorial: frame.equatorial(selected),
                       onClear: () => setState(() => _selection = null),
+                      onPlan: () => _showObservingWindow(selected),
                     ),
                   )
                 else
@@ -294,51 +442,24 @@ class _SkyScreenState extends State<SkyScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 6,
-                        children: [
-                          OutlinedButton(
-                            onPressed: _offset.inHours <= -24
-                                ? null
-                                : () => setState(
-                                    () => _offset -= const Duration(hours: 1),
-                                  ),
-                            child: const Text('−1 hour'),
-                          ),
-                          OutlinedButton(
-                            onPressed: _offset == Duration.zero
-                                ? null
-                                : () => setState(() => _offset = Duration.zero),
-                            child: const Text('Now'),
-                          ),
-                          OutlinedButton(
-                            onPressed: _offset.inHours >= 24
-                                ? null
-                                : () => setState(
-                                    () => _offset += const Duration(hours: 1),
-                                  ),
-                            child: const Text('+1 hour'),
-                          ),
-                        ],
-                      ),
                       SizedBox(
                         width: 420,
-                        child: Row(
+                        child: Column(
                           children: [
-                            const Text('Star magnitude'),
-                            Expanded(
-                              child: Slider(
-                                min: 2,
-                                max: 6.5,
-                                divisions: 9,
-                                value: _magnitude,
-                                label: _magnitude.toStringAsFixed(1),
-                                onChanged: (value) =>
-                                    setState(() => _magnitude = value),
-                              ),
+                            Text(
+                              'Star magnitude: ${_magnitude.toStringAsFixed(1)}',
                             ),
-                            Text(_magnitude.toStringAsFixed(1)),
+                            Slider(
+                              min: 2,
+                              max: 6.5,
+                              divisions: 9,
+                              value: _magnitude,
+                              label: _magnitude.toStringAsFixed(1),
+                              onChanged: (value) =>
+                                  setState(() => _magnitude = value),
+                              semanticFormatterCallback: (value) =>
+                                  'Star magnitude limit ${value.toStringAsFixed(1)}',
+                            ),
                           ],
                         ),
                       ),
@@ -578,11 +699,12 @@ class _ObjectCard extends StatelessWidget {
     required this.position,
     required this.equatorial,
     required this.onClear,
+    required this.onPlan,
   });
   final SkyObject object;
   final Horizon position;
   final Equatorial equatorial;
-  final VoidCallback onClear;
+  final VoidCallback onClear, onPlan;
 
   @override
   Widget build(BuildContext context) {
@@ -625,12 +747,29 @@ class _ObjectCard extends StatelessWidget {
             const Text(
               'RA/Dec: mean of date · Alt/Az: geometric, azimuth from north',
             ),
+            TextButton.icon(
+              onPressed: onPlan,
+              icon: const Icon(Icons.schedule),
+              label: const Text('Plan next 24 hours'),
+            ),
           ],
         ),
       ),
     );
   }
 }
+
+String _lightLabel(SkyLight? light) => switch (light) {
+  SkyLight.daylight => 'Daylight',
+  SkyLight.civilTwilight => 'Civil twilight',
+  SkyLight.nauticalTwilight => 'Nautical twilight',
+  SkyLight.astronomicalTwilight => 'Astronomical twilight',
+  SkyLight.night => 'Night',
+  null => 'Sun position unavailable',
+};
+
+String _utcMinute(DateTime time) =>
+    '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
 
 double _radius(Size size) => math.min(size.width, size.height) * .435;
 Offset _plot(Horizon p, Size size) {
@@ -644,11 +783,11 @@ class _SkyChart extends CustomPainter {
   const _SkyChart({
     required this.points,
     required this.selectedId,
-    required this.daylight,
+    required this.light,
   });
   final List<(SkyObject, Horizon)> points;
   final String? selectedId;
-  final bool daylight;
+  final SkyLight? light;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -660,7 +799,13 @@ class _SkyChart extends CustomPainter {
       center,
       radius,
       Paint()
-        ..color = daylight ? const Color(0xff122b42) : const Color(0xff0b172a),
+        ..color = switch (light) {
+          SkyLight.daylight => const Color(0xff254c6c),
+          SkyLight.civilTwilight => const Color(0xff213755),
+          SkyLight.nauticalTwilight => const Color(0xff192943),
+          SkyLight.astronomicalTwilight => const Color(0xff132036),
+          SkyLight.night || null => const Color(0xff0b172a),
+        },
     );
     final grid = Paint()
       ..style = PaintingStyle.stroke
@@ -754,5 +899,5 @@ class _SkyChart extends CustomPainter {
   bool shouldRepaint(covariant _SkyChart oldDelegate) =>
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
-      oldDelegate.daylight != daylight;
+      oldDelegate.light != light;
 }

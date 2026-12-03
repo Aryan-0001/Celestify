@@ -167,7 +167,7 @@ class _StackingScreenState extends State<StackingScreen> {
             const SizedBox(height: 8),
             const Text(
               'Choose 2–10 JPEG or PNG photos of the same sky field '
-              'at the same scale and dimensions. Rotation and drift are corrected. '
+              'at matching dimensions. Rotation, drift, and small zoom changes are corrected. '
               'Processing stays on this device. Frames up to 12.5 MP are accepted; '
               'output is capped at 6 MP.',
             ),

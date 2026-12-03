@@ -1,0 +1,140 @@
+// Node 22+ and a local Chrome with a debugging port. Serve build/web on
+// 127.0.0.1:8080 and launch Chrome with --remote-debugging-port=9222.
+// Usage: node qa/web_smoke.mjs [http://127.0.0.1:8080]
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const app = process.argv[2] ?? 'http://127.0.0.1:8080';
+const [width, height] = (process.argv[3] ?? '360x640').split('x').map(Number);
+assert(width >= 320 && height >= 480, 'Pass widthxheight, at least 320x480.');
+assert(['127.0.0.1', 'localhost'].includes(new URL(app).hostname));
+const tab = (await (await fetch('http://127.0.0.1:9222/json/list')).json())
+  .find((t) => t.type === 'page');
+assert(tab, 'No Chrome debugging tab');
+const ws = new WebSocket(tab.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  ws.addEventListener('open', resolve, { once: true });
+  ws.addEventListener('error', reject, { once: true });
+});
+const callbacks = new Map();
+const exceptions = [];
+const external = [];
+let next = 0;
+ws.addEventListener('message', ({ data }) => {
+  const msg = JSON.parse(data);
+  if (msg.method === 'Runtime.exceptionThrown') {
+    exceptions.push(msg.params.exceptionDetails.text);
+  }
+  if (msg.method === 'Network.requestWillBeSent') {
+    const url = new URL(msg.params.request.url);
+    if (['https:', 'http:'].includes(url.protocol) &&
+        !['127.0.0.1', 'localhost'].includes(url.hostname)) {
+      external.push(url.href);
+    }
+  }
+  if (!msg.id) return;
+  const { resolve, reject } = callbacks.get(msg.id) ?? {};
+  callbacks.delete(msg.id);
+  if (msg.error) reject?.(Error(msg.error.message));
+  else resolve?.(msg.result);
+});
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const id = ++next;
+  callbacks.set(id, { resolve, reject });
+  ws.send(JSON.stringify({ id, method, params }));
+});
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', {
+    expression, returnByValue: true,
+  });
+  if (exceptionDetails) throw Error(exceptionDetails.exception.description);
+  return result.value;
+}
+const labels = `(() => {
+ const out = [];
+ const walk = (root) => {
+  for (const e of root.querySelectorAll('*')) {
+   if (e.tagName === 'FLT-SEMANTICS-PLACEHOLDER' || e.tagName === 'FLT-SEMANTICS') {
+    const label = e.getAttribute('aria-label') || e.textContent?.trim();
+    if (label) {
+      const r = e.getBoundingClientRect();
+      out.push({label, x:r.x+r.width/2, y:r.y+r.height/2, tag:e.tagName});
+    }
+   }
+   if (e.shadowRoot) walk(e.shadowRoot);
+  }
+ };
+ walk(document);
+ return out;
+})()`;
+async function until(fn, label) {
+  const end = Date.now() + 15000;
+  do {
+    const got = await fn();
+    if (got) return got;
+    await sleep(120);
+  } while (Date.now() < end);
+  throw Error(`Timed out: ${label}. Current labels: ${JSON.stringify(await evaluate(labels))}`);
+}
+const locate = (re) => until(async () => (await evaluate(labels))
+  .find(({label}) => re.test(label)), String(re));
+async function click({x,y}) {
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', {type, x, y, button:'left', clickCount:1});
+  }
+}
+async function tap(re) {
+  await click(await locate(re));
+}
+
+try {
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Emulation.setDeviceMetricsOverride', {
+    width, height, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600,
+  });
+  await send('Page.navigate', { url: app });
+  await until(async () => evaluate(`(() => {
+    const walk=(root)=>{
+      const p=root.querySelector('flt-semantics-placeholder');
+      if(p){p.click();return true;}
+      return [...root.querySelectorAll('*')].some(e=>e.shadowRoot&&walk(e.shadowRoot));
+    };
+    return walk(document) || !!document.querySelector('flt-semantics-host');
+  })()`), 'enable Flutter accessibility');
+  await tap(/^Sky\b/);
+  await locate(/8920 stars, 12099 deep-sky objects/);
+  const initial = (await locate(/Sky time .* UTC/)).label;
+  await until(async () => (await evaluate(labels))
+    .find(({label}) => /Sky time .* UTC/.test(label) && label !== initial), 'live clock advances');
+  await tap(/^\+1 hour$/);
+  await locate(/^Live now$/);
+  const frozen = (await locate(/Sky time .* UTC/)).label;
+  await sleep(1200);
+  assert.equal((await locate(/Sky time .* UTC/)).label, frozen);
+  await tap(/^Live now$/);
+  await locate(/^Pause$/);
+  await tap(/^Search sky objects$/);
+  await locate(/^Name, Messier, NGC, IC or HIP$/);
+  // Flutter's accessibility node covers the route, not the editor's real
+  // tap target. Tap the toolbar input to focus, especially on mobile Chrome.
+  await click({x:width/2,y:28});
+  await send('Input.insertText', {text:'Sirius'});
+  const sirius = await until(async () => {
+    const nodes = await evaluate(labels);
+    if (nodes.some(({label}) => /^Sun\nSolar system$/.test(label))) return;
+    // The semantics container may duplicate its only list item's name.
+    // The actual first row is near the top, not at the list's center.
+    return nodes.find(({label,y}) => /^Sirius\b/.test(label) && y > 56 && y < 160);
+  }, 'Sirius query filters the real catalog');
+  await click(sirius);
+  await tap(/^Open observing planner$/);
+  await locate(/^Plan: Sirius$/);
+  await locate(/^Highest:/);
+  assert.deepEqual(exceptions, []);
+  assert.deepEqual(external, []);
+  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, search and planner.`);
+} finally {
+  ws.close();
+}

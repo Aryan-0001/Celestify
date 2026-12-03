@@ -45,6 +45,49 @@ void main() {
     expect(alignment.rms, lessThan(.25));
   });
 
+  test('keeps star cores aligned through focus breathing and rotation', () {
+    const angle = .055, scale = 1.065;
+    final reference = syntheticStarFrame(demoStars, background: 22);
+    final magnified = syntheticStarFrame(
+      demoStars,
+      angle: angle,
+      scale: scale,
+      tx: 1,
+      ty: -2,
+      background: 22,
+      noiseSeed: 2,
+    );
+    final alignment = alignStars(
+      detectStars(reference),
+      detectStars(magnified),
+    );
+    expect(alignment, isNotNull);
+    expect(alignment!.matches, demoStars.length);
+    expect(alignment.scale, closeTo(scale, .005));
+    expect(alignment.dx, closeTo(1, .35));
+    expect(alignment.dy, closeTo(-2, .35));
+    final result = stackStarFrames([
+      StackInput('reference.png', im.encodePng(reference)),
+      StackInput('magnified.png', im.encodePng(magnified)),
+    ], StackBlend.average);
+    expect(result.used, 2);
+    final output = im.decodePng(result.png)!;
+    expect((output.width, output.height), (196, 172));
+    // A subpixel warp interpolates peaks; retain at least 85% of the
+    // original star's peak while eliminating its shifted ghost.
+    expect(
+      output.getPixel(143, 127).r,
+      greaterThan(reference.getPixel(143, 127).r * .85),
+    );
+    expect(output.getPixel(145, 141).r, lessThan(30));
+  });
+
+  test('rejects a scale jump outside the supported focus correction', () {
+    final a = detectStars(syntheticStarFrame(demoStars));
+    final b = detectStars(syntheticStarFrame(demoStars, scale: 1.20));
+    expect(alignStars(a, b), isNull);
+  });
+
   test(
     'reports malformed images, different dimensions and unrelated fields',
     () {

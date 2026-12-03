@@ -19,6 +19,22 @@ class Horizon {
   final double alt;
 }
 
+enum SkyLight {
+  daylight,
+  civilTwilight,
+  nauticalTwilight,
+  astronomicalTwilight,
+  night,
+}
+
+SkyLight skyLight(double sunAltitude) {
+  if (sunAltitude >= 0) return SkyLight.daylight;
+  if (sunAltitude >= -6) return SkyLight.civilTwilight;
+  if (sunAltitude >= -12) return SkyLight.nauticalTwilight;
+  if (sunAltitude >= -18) return SkyLight.astronomicalTwilight;
+  return SkyLight.night;
+}
+
 class SkyObject {
   const SkyObject(
     this.id,
@@ -71,6 +87,8 @@ class SkyFrame {
     _theta = _rad(
       (2004.3109 * t - .42665 * t * t - .041833 * t * t * t) / 3600,
     );
+    _sinTheta = math.sin(_theta);
+    _cosTheta = math.cos(_theta);
     _sinLat = math.sin(_latitude);
     _cosLat = math.cos(_latitude);
   }
@@ -79,7 +97,7 @@ class SkyFrame {
   final double _latitude;
   final double centuries;
   final double sidereal;
-  late final double _ze, _z, _theta, _sinLat, _cosLat;
+  late final double _ze, _z, _theta, _sinTheta, _cosTheta, _sinLat, _cosLat;
 
   static double _gmst(double jd) {
     final d = jd - 2451545.0;
@@ -94,13 +112,12 @@ class SkyFrame {
   Equatorial ofDate(Equatorial j2000) {
     final a = _rad(j2000.ra) + _ze;
     final d = _rad(j2000.dec);
-    final x = math.sin(a) * math.cos(d);
-    final y =
-        math.cos(a) * math.cos(d) * math.cos(_theta) -
-        math.sin(d) * math.sin(_theta);
-    final z =
-        math.cos(a) * math.cos(d) * math.sin(_theta) +
-        math.sin(d) * math.cos(_theta);
+    final dCos = math.cos(d);
+    final dSin = math.sin(d);
+    final aCosDCos = math.cos(a) * dCos;
+    final x = math.sin(a) * dCos;
+    final y = aCosDCos * _cosTheta - dSin * _sinTheta;
+    final z = aCosDCos * _sinTheta + dSin * _cosTheta;
     return Equatorial(
       wrapDegrees(_deg(math.atan2(x, y) + _z)),
       _deg(math.atan2(z, math.sqrt(x * x + y * y))),
@@ -110,9 +127,12 @@ class SkyFrame {
   Horizon local(Equatorial equatorial, {double? distanceEarthRadii}) {
     final h = _rad(sidereal - equatorial.ra);
     final d = _rad(equatorial.dec);
-    final e = -math.cos(d) * math.sin(h);
-    final n = math.sin(d) * _cosLat - math.cos(d) * math.cos(h) * _sinLat;
-    var u = math.sin(d) * _sinLat + math.cos(d) * math.cos(h) * _cosLat;
+    final dCos = math.cos(d);
+    final dSin = math.sin(d);
+    final dCosHCos = dCos * math.cos(h);
+    final e = -dCos * math.sin(h);
+    final n = dSin * _cosLat - dCosHCos * _sinLat;
+    var u = dSin * _sinLat + dCosHCos * _cosLat;
     // Observer assumed at sea level on a spherical Earth. Correct parallax
     // in the radial direction; most important for the nearby Moon.
     if (distanceEarthRadii != null) u -= 1 / distanceEarthRadii;
