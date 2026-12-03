@@ -1,0 +1,758 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'sky_math.dart';
+
+class SkyScreen extends StatefulWidget {
+  const SkyScreen({super.key});
+
+  @override
+  State<SkyScreen> createState() => _SkyScreenState();
+}
+
+class _SkyScreenState extends State<SkyScreen> {
+  final _view = TransformationController();
+  DateTime _now = DateTime.now().toUtc();
+  Duration _offset = Duration.zero;
+  List<SkyObject> _stars = const [];
+  List<SkyObject> _deepSky = const [];
+  List<SkyObject> _brightDeepSky = const [];
+  bool _showDeepSky = false;
+  Map<String, SkyObject> _catalogById = const {};
+  String? _selection;
+  String? _loadError;
+  bool _loading = true;
+  late final Timer _clock;
+  double _lat = 28.6139;
+  double _lon = 77.2090;
+  double _magnitude = 5;
+  bool _customObserver = false;
+  int _catalogRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCatalogs();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() => _now = DateTime.now().toUtc());
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    _view.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCatalogs() async {
+    final request = ++_catalogRequest;
+    try {
+      final files = await Future.wait([
+        rootBundle.loadString('assets/sky_stars.json'),
+        rootBundle.loadString('assets/sky_deep_sky.json'),
+      ]);
+      final decoded = (jsonDecode(files.first) as List<dynamic>)
+          .map((row) => SkyObject.fromHyg(row as List<dynamic>))
+          .toList(growable: false);
+      final deep = (jsonDecode(files.last) as List<dynamic>)
+          .map((row) => SkyObject.fromOpenNgc(row as List<dynamic>))
+          .toList(growable: false);
+      if (!mounted || request != _catalogRequest) return;
+      setState(() {
+        _stars = decoded;
+        _deepSky = deep;
+        _brightDeepSky = deep.where((object) => object.magnitude <= 9).toList();
+        _catalogById = {
+          for (final object in [...decoded, ...deep]) object.id: object,
+        };
+        _loading = false;
+        _loadError = null;
+      });
+    } catch (_) {
+      if (!mounted || request != _catalogRequest) return;
+      setState(() {
+        _loading = false;
+        _loadError = 'Sky catalogs could not be loaded.';
+      });
+    }
+  }
+
+  Future<void> _observer() async {
+    final answer = await showDialog<(double, double)>(
+      context: context,
+      builder: (_) => _ObserverDialog(latitude: _lat, longitude: _lon),
+    );
+    if (!mounted || answer == null) return;
+    setState(() {
+      _lat = answer.$1;
+      _lon = answer.$2;
+      _customObserver = true;
+    });
+  }
+
+  Future<void> _search(List<SkyObject> objects) async {
+    final selected = await showSearch<SkyObject?>(
+      context: context,
+      delegate: _ObjectSearch(objects),
+    );
+    if (!mounted || selected == null) return;
+    setState(() => _selection = selected.id);
+    _view.value = Matrix4.identity();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final frame = SkyFrame(_now.add(_offset), _lat, _lon);
+    final bodies = frame.solarSystem();
+    SkyObject? selected = _catalogById[_selection];
+    for (final object in bodies) {
+      if (object.id == _selection) selected = object;
+    }
+    final selectedPosition = selected == null ? null : frame.position(selected);
+    final plotObjects = [
+      ...bodies,
+      ..._stars,
+      if (_showDeepSky) ..._brightDeepSky,
+      if (selected != null &&
+          selected.isDeepSky &&
+          (!_showDeepSky || selected.magnitude > 9))
+        selected,
+    ];
+    final visible = <(SkyObject, Horizon)>[];
+    for (final object in plotObjects) {
+      if (!object.isPlanetary &&
+          !object.isDeepSky &&
+          object.magnitude > _magnitude &&
+          object.id != _selection) {
+        continue;
+      }
+      final p = frame.position(object);
+      if (p.alt >= 0) visible.add((object, p));
+    }
+    final sunPosition = bodies.isEmpty ? null : frame.position(bodies.first);
+    final clockText = frame.instant
+        .toIso8601String()
+        .split('.')
+        .first
+        .replaceFirst('T', ' ');
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Sky'),
+        actions: [
+          IconButton(
+            tooltip: 'Search sky objects',
+            onPressed: () => _search([...bodies, ..._stars, ..._deepSky]),
+            icon: const Icon(Icons.search),
+          ),
+          IconButton(
+            tooltip: 'Set observer location',
+            onPressed: _observer,
+            icon: const Icon(Icons.place_outlined),
+          ),
+          IconButton(
+            tooltip: 'Reset map zoom',
+            onPressed: () => _view.value = Matrix4.identity(),
+            icon: const Icon(Icons.center_focus_strong),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final chartSize = math.min(
+              math.min(constraints.maxWidth, 620.0),
+              math.max(240.0, constraints.maxHeight * .72),
+            );
+            return ListView(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 5,
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${_offset == Duration.zero ? 'Live' : 'Time offset'} · $clockText UTC',
+                        semanticsLabel: 'Sky time $clockText UTC',
+                      ),
+                      TextButton.icon(
+                        onPressed: _observer,
+                        icon: const Icon(Icons.location_on_outlined, size: 17),
+                        label: Text(
+                          _customObserver
+                              ? '${_lat.toStringAsFixed(3)}°, ${_lon.toStringAsFixed(3)}°'
+                              : 'New Delhi (default)',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_loading) const LinearProgressIndicator(),
+                if (_loadError != null)
+                  Center(
+                    child: TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _loading = true;
+                          _loadError = null;
+                        });
+                        _loadCatalogs();
+                      },
+                      child: Text('$_loadError Tap to retry.'),
+                    ),
+                  ),
+                Center(
+                  child: SizedBox.square(
+                    dimension: chartSize,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: InteractiveViewer(
+                        transformationController: _view,
+                        minScale: 1,
+                        maxScale: 8,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapUp: (d) {
+                            // InteractiveViewer transforms hit-test coordinates
+                            // into child space. Keep the hit target screen-sized.
+                            SkyObject? nearest;
+                            var best = 21 / _view.value.getMaxScaleOnAxis();
+                            for (final point in visible) {
+                              final delta =
+                                  (_plot(point.$2, Size.square(chartSize)) -
+                                          d.localPosition)
+                                      .distance;
+                              if (delta < best) {
+                                best = delta;
+                                nearest = point.$1;
+                              }
+                            }
+                            final picked = nearest;
+                            if (picked != null) {
+                              setState(() => _selection = picked.id);
+                            }
+                          },
+                          child: CustomPaint(
+                            painter: _SkyChart(
+                              points: visible,
+                              selectedId: _selection,
+                              daylight: (sunPosition?.alt ?? -90) > 0,
+                            ),
+                            child: Semantics(
+                              label:
+                                  'Horizon map. North is up. Use search to select an object by name.',
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Center(
+                    child: Text(
+                      sunPosition != null && sunPosition.alt > 0
+                          ? 'Sun above horizon. Stars shown by position, not daytime visibility.'
+                          : '${visible.length} plotted above the geometric horizon',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+                if (selected != null && selectedPosition != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: _ObjectCard(
+                      object: selected,
+                      position: selectedPosition,
+                      equatorial: frame.equatorial(selected),
+                      onClear: () => setState(() => _selection = null),
+                    ),
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Text(
+                      'Tap an object or use Search for its live coordinates.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 6,
+                        children: [
+                          OutlinedButton(
+                            onPressed: _offset.inHours <= -24
+                                ? null
+                                : () => setState(
+                                    () => _offset -= const Duration(hours: 1),
+                                  ),
+                            child: const Text('−1 hour'),
+                          ),
+                          OutlinedButton(
+                            onPressed: _offset == Duration.zero
+                                ? null
+                                : () => setState(() => _offset = Duration.zero),
+                            child: const Text('Now'),
+                          ),
+                          OutlinedButton(
+                            onPressed: _offset.inHours >= 24
+                                ? null
+                                : () => setState(
+                                    () => _offset += const Duration(hours: 1),
+                                  ),
+                            child: const Text('+1 hour'),
+                          ),
+                        ],
+                      ),
+                      SizedBox(
+                        width: 420,
+                        child: Row(
+                          children: [
+                            const Text('Star magnitude'),
+                            Expanded(
+                              child: Slider(
+                                min: 2,
+                                max: 6.5,
+                                divisions: 9,
+                                value: _magnitude,
+                                label: _magnitude.toStringAsFixed(1),
+                                onChanged: (value) =>
+                                    setState(() => _magnitude = value),
+                              ),
+                            ),
+                            Text(_magnitude.toStringAsFixed(1)),
+                          ],
+                        ),
+                      ),
+                      FilterChip(
+                        label: const Text('Plot brighter deep-sky objects'),
+                        tooltip:
+                            'Plots catalog V magnitude 9 or brighter; search includes all objects',
+                        selected: _showDeepSky,
+                        onSelected: (value) =>
+                            setState(() => _showDeepSky = value),
+                      ),
+                      Text(
+                        '${_stars.length} stars, ${_deepSky.length} deep-sky objects, Sun, Moon and 7 planets. '
+                        'Positions update every second; approximate, not telescope alignment data. '
+                        'Terrain, refraction, weather and light pollution are not modeled.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                        textAlign: TextAlign.center,
+                      ),
+                      TextButton(
+                        onPressed: () => showAboutDialog(
+                          context: context,
+                          applicationName: 'Celestify Sky',
+                          children: const [
+                            Text(
+                              'HYG Database v4.1, David Nash / Astronomy Nexus. '
+                              'Star catalog subset, CC BY-SA 4.0. Archived source: '
+                              'github.com/astronexus/HYG-Database. '
+                              'License: creativecommons.org/licenses/by-sa/4.0/.',
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'OpenNGC, Mattia Verga: adapted deep-sky catalog, '
+                              'CC BY-SA 4.0. github.com/mattiaverga/OpenNGC.',
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Planet positions: NASA/JPL approximate elements, '
+                              'ssd.jpl.nasa.gov/planets/approx_pos.html. '
+                              'Lunar approximation: Paul Schlyter, '
+                              'stjarnhimlen.se/comp/ppcomp.html.',
+                            ),
+                          ],
+                        ),
+                        child: const Text('Data and accuracy'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _ObserverDialog extends StatefulWidget {
+  const _ObserverDialog({required this.latitude, required this.longitude});
+  final double latitude, longitude;
+
+  @override
+  State<_ObserverDialog> createState() => _ObserverDialogState();
+}
+
+class _ObserverDialogState extends State<_ObserverDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _lat = TextEditingController(
+    text: widget.latitude.toString(),
+  );
+  late final TextEditingController _lon = TextEditingController(
+    text: widget.longitude.toString(),
+  );
+
+  @override
+  void dispose() {
+    _lat.dispose();
+    _lon.dispose();
+    super.dispose();
+  }
+
+  String? _coordinate(String? text, double limit) {
+    final number = double.tryParse(text?.trim().replaceAll(',', '.') ?? '');
+    if (number == null || !number.isFinite || number.abs() > limit) {
+      return 'Enter a number from −${limit.toInt()} to ${limit.toInt()}.';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Observer location'),
+      content: Form(
+        key: _form,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Latitude: north positive. Longitude: east positive. '
+                'Your coordinates stay on this device.',
+              ),
+              TextFormField(
+                controller: _lat,
+                decoration: const InputDecoration(labelText: 'Latitude'),
+                keyboardType: const TextInputType.numberWithOptions(
+                  signed: true,
+                  decimal: true,
+                ),
+                validator: (value) => _coordinate(value, 90),
+              ),
+              TextFormField(
+                controller: _lon,
+                decoration: const InputDecoration(labelText: 'Longitude'),
+                keyboardType: const TextInputType.numberWithOptions(
+                  signed: true,
+                  decimal: true,
+                ),
+                validator: (value) => _coordinate(value, 180),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_form.currentState!.validate()) return;
+            Navigator.pop(context, (
+              double.parse(_lat.text.trim().replaceAll(',', '.')),
+              double.parse(_lon.text.trim().replaceAll(',', '.')),
+            ));
+          },
+          child: const Text('Apply location'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ObjectSearch extends SearchDelegate<SkyObject?> {
+  _ObjectSearch(this.objects)
+    : super(searchFieldLabel: 'Name, Messier, NGC, IC or HIP');
+  final List<SkyObject> objects;
+  static final _identifier = RegExp(r'\b(messier|m|ngc|ic|hip)\s*0*(\d+)');
+  static String _catalogKey(String text) =>
+      text.trim().toLowerCase().replaceAllMapped(
+        _identifier,
+        (match) => '${match[1] == 'messier' ? 'm' : match[1]}${match[2]}',
+      );
+  late final _index = [
+    for (final object in objects)
+      (
+        object,
+        _catalogKey(object.name),
+        object.alias.split('·').map(_catalogKey).toList(growable: false),
+      ),
+  ];
+
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+    IconButton(
+      onPressed: () => query = '',
+      tooltip: 'Clear search',
+      icon: const Icon(Icons.clear),
+    ),
+  ];
+  @override
+  Widget buildLeading(BuildContext context) => IconButton(
+    onPressed: () => close(context, null),
+    tooltip: 'Back',
+    icon: const Icon(Icons.arrow_back),
+  );
+  @override
+  Widget buildResults(BuildContext context) => _list(context);
+  @override
+  Widget buildSuggestions(BuildContext context) => _list(context);
+
+  Widget _list(BuildContext context) {
+    final needle = _catalogKey(query);
+    final exact = <SkyObject>[], partial = <SkyObject>[];
+    if (needle.isEmpty) {
+      partial.addAll(objects.take(60));
+    } else {
+      for (final (object, name, aliases) in _index) {
+        if (name == needle || aliases.contains(needle)) {
+          exact.add(object);
+        } else if (partial.length < 60 &&
+            (name.contains(needle) ||
+                aliases.any((alias) => alias.contains(needle)))) {
+          partial.add(object);
+        }
+      }
+    }
+    final matching = [...exact, ...partial].take(60).toList();
+    if (matching.isEmpty) {
+      return const Center(child: Text('No matching catalog objects.'));
+    }
+    return ListView.builder(
+      itemCount: matching.length,
+      itemBuilder: (_, i) {
+        final object = matching[i];
+        return ListTile(
+          leading: Icon(
+            object.isPlanetary
+                ? Icons.public
+                : object.isDeepSky
+                ? Icons.blur_on
+                : Icons.star_outline,
+          ),
+          title: Text(object.name),
+          subtitle: Text(
+            object.isPlanetary
+                ? 'Solar system'
+                : [
+                    if (object.alias.isNotEmpty) object.alias,
+                    if (object.deepSkyType != null) object.deepSkyType!,
+                    if (object.magnitude.isFinite)
+                      'Magnitude ${object.magnitude.toStringAsFixed(2)}',
+                  ].join(' · '),
+          ),
+          onTap: () => close(context, object),
+        );
+      },
+    );
+  }
+}
+
+class _ObjectCard extends StatelessWidget {
+  const _ObjectCard({
+    required this.object,
+    required this.position,
+    required this.equatorial,
+    required this.onClear,
+  });
+  final SkyObject object;
+  final Horizon position;
+  final Equatorial equatorial;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    object.name,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  onPressed: onClear,
+                  tooltip: 'Clear selected object',
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 16,
+              runSpacing: 5,
+              children: [
+                Text('Alt ${position.alt.toStringAsFixed(2)}°'),
+                Text('Az ${position.az.toStringAsFixed(2)}°'),
+                Text('RA ${(equatorial.ra / 15).toStringAsFixed(3)}h'),
+                Text('Dec ${equatorial.dec.toStringAsFixed(2)}°'),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              position.alt < 0 ? 'Below your horizon' : 'Above your horizon',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const Text(
+              'RA/Dec: mean of date · Alt/Az: geometric, azimuth from north',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+double _radius(Size size) => math.min(size.width, size.height) * .435;
+Offset _plot(Horizon p, Size size) {
+  final center = size.center(Offset.zero);
+  final angle = p.az * math.pi / 180;
+  final radius = _radius(size) * (90 - p.alt) / 90;
+  return center + Offset(radius * math.sin(angle), -radius * math.cos(angle));
+}
+
+class _SkyChart extends CustomPainter {
+  const _SkyChart({
+    required this.points,
+    required this.selectedId,
+    required this.daylight,
+  });
+  final List<(SkyObject, Horizon)> points;
+  final String? selectedId;
+  final bool daylight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = _radius(size);
+    final background = Paint()..color = const Color(0xff08111f);
+    canvas.drawRect(Offset.zero & size, background);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = daylight ? const Color(0xff122b42) : const Color(0xff0b172a),
+    );
+    final grid = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = .7
+      ..color = const Color(0xff52657e);
+    for (final factor in [1.0, 2 / 3, 1 / 3]) {
+      canvas.drawCircle(center, radius * factor, grid);
+    }
+    for (var i = 0; i < 8; i++) {
+      final a = math.pi * i / 4;
+      canvas.drawLine(
+        center,
+        center + Offset(math.sin(a) * radius, -math.cos(a) * radius),
+        grid,
+      );
+    }
+    _label(canvas, 'N', center + Offset(0, -radius - 13));
+    _label(canvas, 'E', center + Offset(radius + 12, 0));
+    _label(canvas, 'S', center + Offset(0, radius + 13));
+    _label(canvas, 'W', center + Offset(-radius - 12, 0));
+    _label(canvas, '90°', center + const Offset(12, -7), small: true);
+    final starPaint = Paint();
+    // Stars first; solar-system symbols must stay visible above dense stars.
+    for (final item in points.where(
+      (entry) => !entry.$1.isPlanetary && !entry.$1.isDeepSky,
+    )) {
+      final star = item.$1;
+      final brightness = (1 - (star.magnitude + 1) / 9).clamp(.28, 1.0);
+      starPaint.color = Color.lerp(
+        const Color(0xff08111f),
+        const Color(0xffe2ecff),
+        brightness.toDouble(),
+      )!;
+      canvas.drawCircle(
+        _plot(item.$2, size),
+        (2.4 - star.magnitude * .27).clamp(.65, 3.0).toDouble(),
+        starPaint,
+      );
+    }
+    final deep = Paint()
+      ..color = const Color(0xff8ab8e5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    for (final item in points.where((entry) => entry.$1.isDeepSky)) {
+      final p = _plot(item.$2, size);
+      canvas.drawRect(Rect.fromCenter(center: p, width: 5, height: 5), deep);
+    }
+    for (final item in points.where((entry) => entry.$1.isPlanetary)) {
+      final body = item.$1;
+      final p = _plot(item.$2, size);
+      starPaint.color = body.id == 'moon'
+          ? const Color(0xffc7e3f8)
+          : const Color(0xffffc16b);
+      canvas.drawCircle(p, 3.4, starPaint);
+      _label(canvas, body.name, p + const Offset(0, -10), small: true);
+    }
+    for (final item in points) {
+      if (item.$1.id != selectedId) continue;
+      final p = _plot(item.$2, size);
+      canvas.drawCircle(
+        p,
+        8.5,
+        Paint()
+          ..color = const Color(0xff80f2ed)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+      _label(canvas, item.$1.name, p + const Offset(0, 15));
+      break;
+    }
+  }
+
+  void _label(Canvas canvas, String text, Offset at, {bool small = false}) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: const Color(0xffe9f1fb),
+          fontSize: small ? 9 : 12,
+          shadows: const [Shadow(color: Color(0xff08111f), blurRadius: 3)],
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    painter.paint(canvas, at - Offset(painter.width / 2, painter.height / 2));
+    painter.dispose();
+  }
+
+  @override
+  bool shouldRepaint(covariant _SkyChart oldDelegate) =>
+      oldDelegate.points != points ||
+      oldDelegate.selectedId != selectedId ||
+      oldDelegate.daylight != daylight;
+}

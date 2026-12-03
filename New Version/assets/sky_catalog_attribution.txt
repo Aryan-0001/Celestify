@@ -1,0 +1,20 @@
+Sky star data: HYG Stellar Database v4.1, David Nash / Astronomy Nexus.
+Upstream archive: https://github.com/astronexus/HYG-Database/tree/main/hyg
+Maintained upstream: https://codeberg.org/astronexus/hyg
+Original data and this adapted data asset are licensed CC BY-SA 4.0:
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes: retained stars of apparent magnitude <= 6.5, excluded the Sun,
+selected ID/display name/HIP/J2000 RA and Dec/magnitude, converted right
+ascension from hours to degrees, and serialized to JSON by magnitude.
+
+Deep sky: OpenNGC by Mattia Verga and contributors.
+Source: https://github.com/mattiaverga/OpenNGC at be3cd6c5498806a2fbb2f7e0452ef802dbb02be0
+Data citation: https://doi.org/10.21938/y.1ejWUD_MQ6b_eDFoVbbw
+Original data and this adapted data asset are licensed CC BY-SA 4.0:
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes: selected nonduplicate galactic and extragalactic NGC/IC entries with
+coordinates and Messier objects from the addendum; mapped catalog type codes
+to display labels, converted RA/Dec to decimal degrees, removed leading zeros
+from identifiers, and kept known V magnitudes, aliases, and common names.
+OpenNGC aggregates NED, HyperLEDA, SIMBAD, HEASARC and Harold Corwin's
+NGC/IC Positions and Notes. See upstream README for the catalog credits.
