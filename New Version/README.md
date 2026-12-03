@@ -27,7 +27,12 @@ Celestify code; Flutter 3.50 emits informational migration notices for them.
 
 ## Sky
 
-Set the observer latitude and longitude, then explore the current sky. Search
+Set the observer latitude and longitude, then explore the current sky.
+Manual coordinates are kept locally on this device (in this site's
+browser storage on web) and restored the next time you open Sky. If no
+valid saved location is available, Sky shows New Delhi as an explicit
+default. Open the location dialog to reset your coordinates. No GPS
+permission or network connection is needed for this setting. Search
 for an object to see its coordinates even when it is below the horizon. The
 map updates once a second using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.

@@ -5,14 +5,21 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_math.dart';
 
 class SkyScreen extends StatefulWidget {
-  const SkyScreen({super.key, this.clock, this.catalogBundle});
+  const SkyScreen({
+    super.key,
+    this.clock,
+    this.catalogBundle,
+    this.observerStore,
+  });
 
   final DateTime Function()? clock;
   final AssetBundle? catalogBundle;
+  final ObserverLocationStore? observerStore;
 
   @override
   State<SkyScreen> createState() => _SkyScreenState();
@@ -34,10 +41,19 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   String? _loadError;
   bool _loading = true;
   Timer? _clock;
-  double _lat = 28.6139;
-  double _lon = 77.2090;
+  Timer? _observerDeadline;
+  static final _deviceObserverStore = DeviceObserverLocationStore();
+  ObserverLocationStore get _observerStore =>
+      widget.observerStore ?? _deviceObserverStore;
+  ObserverLocation? _customObserver;
+  ObserverLocation get _location =>
+      _customObserver ?? ObserverLocation.newDelhi;
+  double get _lat => _location.latitude;
+  double get _lon => _location.longitude;
+  bool _loadingObserver = true;
+  bool _savingObserver = false;
+  String? _observerNotice;
   double _magnitude = 5;
-  bool _customObserver = false;
   int _catalogRequest = 0;
 
   @override
@@ -46,6 +62,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     _now = _readClock();
     WidgetsBinding.instance.addObserver(this);
     _loadCatalogs();
+    _loadObserver();
     _startClock();
   }
 
@@ -139,6 +156,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clock?.cancel();
+    _observerDeadline?.cancel();
     _view.dispose();
     super.dispose();
   }
@@ -177,17 +195,56 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _loadObserver() async {
+    void finish(ObserverLocation? location, {String? notice}) {
+      if (!mounted || !_loadingObserver) return;
+      _observerDeadline?.cancel();
+      setState(() {
+        _customObserver = location;
+        _observerNotice = notice;
+        _loadingObserver = false;
+      });
+    }
+
+    const fallback = 'Saved location unavailable. Using New Delhi.';
+    _observerDeadline = Timer(
+      const Duration(seconds: 3),
+      () => finish(null, notice: fallback),
+    );
+    try {
+      finish(await _observerStore.load());
+    } catch (_) {
+      finish(null, notice: fallback);
+    }
+  }
+
   Future<void> _observer() async {
-    final answer = await showDialog<(double, double)>(
+    if (_loadingObserver || _savingObserver) return;
+    final answer = await showDialog<_ObserverEdit>(
       context: context,
-      builder: (_) => _ObserverDialog(latitude: _lat, longitude: _lon),
+      builder: (_) => _ObserverDialog(
+        location: _location,
+        canReset: _customObserver != null || _observerNotice != null,
+      ),
     );
     if (!mounted || answer == null) return;
     setState(() {
-      _lat = answer.$1;
-      _lon = answer.$2;
-      _customObserver = true;
+      _customObserver = answer.location;
+      _savingObserver = true;
+      _observerNotice = null;
     });
+    try {
+      await _observerStore.save(answer.location);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _observerNotice =
+              'Location change applies for this session only.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingObserver = false);
+    }
   }
 
   Future<void> _search(List<SkyObject> objects) async {
@@ -258,7 +315,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           ),
           IconButton(
             tooltip: 'Set observer location',
-            onPressed: _observer,
+            onPressed: _loadingObserver || _savingObserver ? null : _observer,
             icon: const Icon(Icons.place_outlined),
           ),
           IconButton(
@@ -293,10 +350,14 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                         semanticsLabel: 'Sky time $clockText UTC',
                       ),
                       TextButton.icon(
-                        onPressed: _observer,
+                        onPressed: _loadingObserver || _savingObserver
+                            ? null
+                            : _observer,
                         icon: const Icon(Icons.location_on_outlined, size: 17),
                         label: Text(
-                          _customObserver
+                          _loadingObserver
+                              ? 'Loading observer location…'
+                              : _customObserver != null
                               ? '${_lat.toStringAsFixed(3)}°, ${_lon.toStringAsFixed(3)}°'
                               : 'New Delhi (default)',
                         ),
@@ -344,6 +405,11 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       onChanged: (value) =>
                           _setPreview(Duration(minutes: value.round())),
                     ),
+                  ),
+                if (_observerNotice case final notice?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(notice, textAlign: TextAlign.center),
                   ),
                 if (_loading) const LinearProgressIndicator(),
                 if (_loadError != null)
@@ -517,9 +583,15 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   }
 }
 
+class _ObserverEdit {
+  const _ObserverEdit(this.location);
+  final ObserverLocation? location;
+}
+
 class _ObserverDialog extends StatefulWidget {
-  const _ObserverDialog({required this.latitude, required this.longitude});
-  final double latitude, longitude;
+  const _ObserverDialog({required this.location, required this.canReset});
+  final ObserverLocation location;
+  final bool canReset;
 
   @override
   State<_ObserverDialog> createState() => _ObserverDialogState();
@@ -528,10 +600,10 @@ class _ObserverDialog extends StatefulWidget {
 class _ObserverDialogState extends State<_ObserverDialog> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _lat = TextEditingController(
-    text: widget.latitude.toString(),
+    text: widget.location.latitude.toString(),
   );
   late final TextEditingController _lon = TextEditingController(
-    text: widget.longitude.toString(),
+    text: widget.location.longitude.toString(),
   );
 
   @override
@@ -561,7 +633,7 @@ class _ObserverDialogState extends State<_ObserverDialog> {
             children: [
               const Text(
                 'Latitude: north positive. Longitude: east positive. '
-                'Your coordinates stay on this device.',
+                'Celestify uses these coordinates offline.',
               ),
               TextFormField(
                 controller: _lat,
@@ -586,6 +658,11 @@ class _ObserverDialogState extends State<_ObserverDialog> {
         ),
       ),
       actions: [
+        if (widget.canReset)
+          TextButton(
+            onPressed: () => Navigator.pop(context, const _ObserverEdit(null)),
+            child: const Text('Reset to New Delhi'),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
@@ -593,10 +670,13 @@ class _ObserverDialogState extends State<_ObserverDialog> {
         FilledButton(
           onPressed: () {
             if (!_form.currentState!.validate()) return;
-            Navigator.pop(context, (
-              double.parse(_lat.text.trim().replaceAll(',', '.')),
-              double.parse(_lon.text.trim().replaceAll(',', '.')),
-            ));
+            final location = ObserverLocation.tryCreate(
+              double.tryParse(_lat.text.trim().replaceAll(',', '.')),
+              double.tryParse(_lon.text.trim().replaceAll(',', '.')),
+            );
+            if (location != null) {
+              Navigator.pop(context, _ObserverEdit(location));
+            }
           },
           child: const Text('Apply location'),
         ),

@@ -87,14 +87,7 @@ async function tap(re) {
   await click(await locate(re));
 }
 
-try {
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Network.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width, height, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600,
-  });
-  await send('Page.navigate', { url: app });
+async function enableAccessibility() {
   await until(async () => evaluate(`(() => {
     const walk=(root)=>{
       const p=root.querySelector('flt-semantics-placeholder');
@@ -103,6 +96,44 @@ try {
     };
     return walk(document) || !!document.querySelector('flt-semantics-host');
   })()`), 'enable Flutter accessibility');
+}
+async function reload() {
+  await send('Page.reload', {ignoreCache:true});
+  // Wait for this document to begin displaying the new Flutter tree.
+  await sleep(650);
+  await enableAccessibility();
+  const alreadyInSky = (await evaluate(labels)).some(
+    ({label}) => label === 'Set observer location',
+  );
+  if (!alreadyInSky) await tap(/^Sky\b/);
+}
+async function tabToNextField() {
+  for (const type of ['keyDown','keyUp']) {
+    await send('Input.dispatchKeyEvent', {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+  }
+}
+async function editNumber(value) {
+  await until(async () => evaluate(`(() => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return /^(INPUT|TEXTAREA)$/.test(active?.tagName);
+  })()`), 'observer coordinate editor has focus');
+  await send('Input.dispatchKeyEvent', {type:'keyDown', key:'a', code:'KeyA',
+    windowsVirtualKeyCode:65, modifiers:2, commands:['selectAll']});
+  await send('Input.dispatchKeyEvent', {type:'keyUp', key:'a', code:'KeyA',
+    windowsVirtualKeyCode:65, modifiers:2});
+  await send('Input.insertText', {text:value});
+}
+
+try {
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Emulation.setDeviceMetricsOverride', {
+    width, height, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600,
+  });
+  await send('Page.navigate', { url: app });
+  await enableAccessibility();
   await tap(/^Sky\b/);
   await locate(/8920 stars, 12099 deep-sky objects/);
   const initial = (await locate(/Sky time .* UTC/)).label;
@@ -132,9 +163,35 @@ try {
   await tap(/^Open observing planner$/);
   await locate(/^Plan: Sirius$/);
   await locate(/^Highest:/);
+
+  await tap(/^Close$/);
+  await locate(/^Set observer location$/);
+  await tap(/^Set observer location$/);
+  await locate(/^Observer location$/);
+  await sleep(250);
+  await tabToNextField();
+  await editNumber('-33.87');
+  await tabToNextField();
+  await editNumber('151.21');
+  await tap(/^Apply location$/);
+  await locate(/-33\.870°, 151\.210°/);
+  await reload();
+  await locate(/-33\.870°, 151\.210°/);
+  await tap(/^Set observer location$/);
+  await tap(/^Reset to New Delhi$/);
+  await locate(/New Delhi \(default\)/);
+  await reload();
+  await locate(/New Delhi \(default\)/);
+
+  // Exercises corrupt browser storage after a genuine app save/reset.
+  await evaluate(`localStorage.setItem('celestify.sky.observer.v1',
+    JSON.stringify('[0, 999]'))`);
+  await reload();
+  await locate(/New Delhi \(default\)/);
+  await evaluate(`localStorage.removeItem('celestify.sky.observer.v1')`);
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
-  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, search and planner.`);
+  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, search, planner, observer save/reload/reset, and corrupt observer storage.`);
 } finally {
   ws.close();
 }

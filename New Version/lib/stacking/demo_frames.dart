@@ -48,6 +48,7 @@ List<StackInput> createDemoFrames() {
 im.Image syntheticStarFrame(
   List<(double, double)> stars, {
   double angle = 0,
+  double scale = 1,
   double tx = 0,
   double ty = 0,
   int background = 25,
@@ -58,8 +59,8 @@ im.Image syntheticStarFrame(
   final positions = stars
       .map(
         (star) => (
-          math.cos(angle) * star.$1 - math.sin(angle) * star.$2 + tx,
-          math.sin(angle) * star.$1 + math.cos(angle) * star.$2 + ty,
+          scale * (math.cos(angle) * star.$1 - math.sin(angle) * star.$2) + tx,
+          scale * (math.sin(angle) * star.$1 + math.cos(angle) * star.$2) + ty,
         ),
       )
       .toList();

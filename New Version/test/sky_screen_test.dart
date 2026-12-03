@@ -2,13 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:celestify_features/sky/observer_location.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
 void main() {
   testWidgets(
     'search a real star, inspect coordinates and edit observing location',
     (tester) async {
-      await tester.pumpWidget(const MaterialApp(home: SkyScreen()));
+      await tester.pumpWidget(
+        MaterialApp(home: SkyScreen(observerStore: _MemoryObserverStore())),
+      );
       // Let the asynchronous asset load complete without waiting for the live clock.
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -58,7 +61,11 @@ void main() {
     var now = DateTime.utc(2026, 12, 3, 23, 59, 20);
     await tester.pumpWidget(
       MaterialApp(
-        home: SkyScreen(clock: () => now, catalogBundle: _TestCatalogs()),
+        home: SkyScreen(
+          clock: () => now,
+          catalogBundle: _TestCatalogs(),
+          observerStore: _MemoryObserverStore(),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -108,6 +115,7 @@ void main() {
           home: SkyScreen(
             clock: () => DateTime.utc(2026, 12, 3),
             catalogBundle: catalogs,
+            observerStore: _MemoryObserverStore(),
           ),
         ),
       );
@@ -134,6 +142,99 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets(
+    'observer persists across map routes and app rebuild, then resets',
+    (tester) async {
+      final store = _MemoryObserverStore();
+      Widget app() => MaterialApp(
+        routes: {
+          '/': (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.pushNamed(context, '/sky'),
+              child: const Text('Open map'),
+            ),
+          ),
+          '/sky': (_) =>
+              SkyScreen(observerStore: store, catalogBundle: _TestCatalogs()),
+        },
+      );
+      Future<void> open() async {
+        await tester.tap(find.text('Open map'));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> editor() async {
+        await tester.tap(find.byTooltip('Set observer location'));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(app());
+      await open();
+      expect(find.text('New Delhi (default)'), findsOneWidget);
+      await editor();
+      await tester.enterText(find.byType(TextFormField).first, '-33,87');
+      await tester.enterText(find.byType(TextFormField).last, '151.21');
+      await tester.tap(find.text('Apply location'));
+      await tester.pumpAndSettle();
+      expect(store.raw, '[-33.87,151.21]');
+      expect(find.text('-33.870°, 151.210°'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await open();
+      expect(find.text('-33.870°, 151.210°'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(app());
+      await open();
+      expect(find.text('-33.870°, 151.210°'), findsOneWidget);
+
+      await editor();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(store.raw, '[-33.87,151.21]');
+      await editor();
+      await tester.tap(find.text('Reset to New Delhi'));
+      await tester.pumpAndSettle();
+      expect(store.raw, isNull);
+      expect(find.text('New Delhi (default)'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await open();
+      expect(find.text('New Delhi (default)'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('unavailable storage leaves an honest session-only location', (
+    tester,
+  ) async {
+    final store = _MemoryObserverStore()..fail = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(observerStore: store, catalogBundle: _TestCatalogs()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('New Delhi (default)'), findsOneWidget);
+    expect(
+      find.text('Saved location unavailable. Using New Delhi.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Set observer location'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '90');
+    await tester.enterText(find.byType(TextFormField).last, '-180');
+    await tester.tap(find.text('Apply location'));
+    await tester.pumpAndSettle();
+    expect(find.text('90.000°, -180.000°'), findsOneWidget);
+    expect(
+      find.text('Location change applies for this session only.'),
+      findsOneWidget,
+    );
+    expect(store.raw, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
 
 class _TestCatalogs extends CachingAssetBundle {
@@ -148,5 +249,22 @@ class _TestCatalogs extends CachingAssetBundle {
     return key.endsWith('sky_stars.json')
         ? '[[1,"Polaris","11767",37.95,89.26,2.0]]'
         : '[]';
+  }
+}
+
+class _MemoryObserverStore implements ObserverLocationStore {
+  bool fail = false;
+  String? raw;
+
+  @override
+  Future<ObserverLocation?> load() async {
+    if (fail) throw StateError('store unavailable');
+    return ObserverLocation.tryDecode(raw);
+  }
+
+  @override
+  Future<void> save(ObserverLocation? location) async {
+    if (fail) throw StateError('store unavailable');
+    raw = location?.encode();
   }
 }
