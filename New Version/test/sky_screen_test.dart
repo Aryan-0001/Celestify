@@ -9,6 +9,10 @@ void main() {
   testWidgets(
     'search a real star, inspect coordinates and edit observing location',
     (tester) async {
+      // Keep the chart and selected-object details on screen in this
+      // catalog test; a separate test exercises small-screen controls.
+      await tester.binding.setSurfaceSize(const Size(800, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         MaterialApp(home: SkyScreen(observerStore: _MemoryObserverStore())),
       );
@@ -26,6 +30,11 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Sirius').first);
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Sirius'),
+        130,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Sirius'), findsOneWidget);
       expect(find.textContaining(RegExp(r'Alt -?\d')), findsOneWidget);
       expect(find.textContaining(RegExp(r'Az \d')), findsOneWidget);
@@ -36,6 +45,11 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Andromeda Galaxy').first);
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Andromeda Galaxy'),
+        130,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Andromeda Galaxy'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Set observer location'));
@@ -48,6 +62,11 @@ void main() {
       await tester.enterText(find.byType(TextFormField).last, '151.21');
       await tester.tap(find.text('Apply location'));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('-33.870°, 151.210°'),
+        -130,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('-33.870°, 151.210°'), findsOneWidget);
       expect(tester.takeException(), isNull);
 

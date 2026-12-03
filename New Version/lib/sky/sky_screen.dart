@@ -9,6 +9,10 @@ import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_math.dart';
 
+const _minMapZoom = 1.0;
+const _maxMapZoom = 8.0;
+const _mapZoomStep = 1.5;
+
 class SkyScreen extends StatefulWidget {
   const SkyScreen({
     super.key,
@@ -318,11 +322,6 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
             onPressed: _loadingObserver || _savingObserver ? null : _observer,
             icon: const Icon(Icons.place_outlined),
           ),
-          IconButton(
-            tooltip: 'Reset map zoom',
-            onPressed: () => _view.value = Matrix4.identity(),
-            icon: const Icon(Icons.center_focus_strong),
-          ),
         ],
       ),
       body: SafeArea(
@@ -425,6 +424,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       child: Text('$_loadError Tap to retry.'),
                     ),
                   ),
+                _SkyZoomToolbar(controller: _view, chartSize: chartSize),
                 Center(
                   child: SizedBox.square(
                     dimension: chartSize,
@@ -432,8 +432,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       borderRadius: BorderRadius.circular(14),
                       child: InteractiveViewer(
                         transformationController: _view,
-                        minScale: 1,
-                        maxScale: 8,
+                        minScale: _minMapZoom,
+                        maxScale: _maxMapZoom,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTapUp: (d) {
@@ -579,6 +579,79 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           },
         ),
       ),
+    );
+  }
+}
+
+class _SkyZoomToolbar extends StatelessWidget {
+  const _SkyZoomToolbar({required this.controller, required this.chartSize});
+
+  final TransformationController controller;
+  final double chartSize;
+
+  void _zoom(double factor) {
+    final current = controller.value.getMaxScaleOnAxis();
+    final target = (current * factor).clamp(_minMapZoom, _maxMapZoom);
+    if (target == _minMapZoom) {
+      controller.value = Matrix4.identity();
+      return;
+    }
+    final center = Offset(chartSize / 2, chartSize / 2);
+    final anchor = controller.toScene(center);
+    final minTranslation = chartSize * (1 - target);
+    // Keep the point at the viewport center in place unless doing so
+    // would leave a blank margin past the edge of the chart.
+    controller.value = Matrix4.diagonal3Values(target, target, target)
+      ..setTranslationRaw(
+        (center.dx - anchor.dx * target).clamp(minTranslation, 0),
+        (center.dy - anchor.dy * target).clamp(minTranslation, 0),
+        0,
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Matrix4>(
+      valueListenable: controller,
+      builder: (_, matrix, _) {
+        final zoom = matrix.getMaxScaleOnAxis();
+        final label = zoom.toStringAsFixed(zoom % 1 == 0 ? 0 : 1);
+        final targetStyle = IconButton.styleFrom(
+          minimumSize: const Size.square(48),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          visualDensity: VisualDensity.standard,
+        );
+        return Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          children: [
+            IconButton(
+              tooltip: 'Zoom out',
+              style: targetStyle,
+              onPressed: zoom <= _minMapZoom
+                  ? null
+                  : () => _zoom(1 / _mapZoomStep),
+              icon: const Icon(Icons.remove),
+            ),
+            Text('$label×', semanticsLabel: 'Map zoom $label times'),
+            IconButton(
+              tooltip: 'Zoom in',
+              style: targetStyle,
+              onPressed: zoom >= _maxMapZoom ? null : () => _zoom(_mapZoomStep),
+              icon: const Icon(Icons.add),
+            ),
+            IconButton(
+              tooltip: 'Reset map zoom',
+              style: targetStyle,
+              onPressed: matrix.isIdentity()
+                  ? null
+                  : () => controller.value = Matrix4.identity(),
+              icon: const Icon(Icons.center_focus_strong),
+            ),
+          ],
+        );
+      },
     );
   }
 }

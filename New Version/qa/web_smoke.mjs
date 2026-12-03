@@ -97,15 +97,22 @@ async function enableAccessibility() {
     return walk(document) || !!document.querySelector('flt-semantics-host');
   })()`), 'enable Flutter accessibility');
 }
+const homeSky = /^Sky\s+Open the live sky map\.?$/;
 async function reload() {
+  await evaluate('window.__celestifySmokeOldDocument = true');
   await send('Page.reload', {ignoreCache:true});
-  // Wait for this document to begin displaying the new Flutter tree.
-  await sleep(650);
+  await until(async () => {
+    try { return await evaluate('!window.__celestifySmokeOldDocument && document.readyState !== "loading"'); }
+    catch { return false; } // The old JS context may disappear during navigation.
+  }, 'new document after reload');
   await enableAccessibility();
-  const alreadyInSky = (await evaluate(labels)).some(
-    ({label}) => label === 'Set observer location',
-  );
-  if (!alreadyInSky) await tap(/^Sky\b/);
+  const destination = await until(async () => {
+    const nodes = await evaluate(labels);
+    return nodes.find(({label}) => label === 'Set observer location') ??
+      nodes.find(({label}) => homeSky.test(label));
+  }, 'map or home after reload');
+  if (homeSky.test(destination.label)) await click(destination);
+  await locate(/^Set observer location$/);
 }
 async function tabToNextField() {
   for (const type of ['keyDown','keyUp']) {
@@ -134,8 +141,16 @@ try {
   });
   await send('Page.navigate', { url: app });
   await enableAccessibility();
-  await tap(/^Sky\b/);
+  await tap(homeSky);
   await locate(/8920 stars, 12099 deep-sky objects/);
+  await locate(/^Map zoom 1 times$/);
+  await tap(/^Zoom in$/);
+  await locate(/^Map zoom 1.5 times$/);
+  await tap(/^Zoom out$/);
+  await locate(/^Map zoom 1 times$/);
+  await tap(/^Zoom in$/);
+  await tap(/^Reset map zoom$/);
+  await locate(/^Map zoom 1 times$/);
   const initial = (await locate(/Sky time .* UTC/)).label;
   await until(async () => (await evaluate(labels))
     .find(({label}) => /Sky time .* UTC/.test(label) && label !== initial), 'live clock advances');
@@ -191,7 +206,7 @@ try {
   await evaluate(`localStorage.removeItem('celestify.sky.observer.v1')`);
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
-  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, search, planner, observer save/reload/reset, and corrupt observer storage.`);
+  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search, planner, observer save/reload/reset, and corrupt observer storage.`);
 } finally {
   ws.close();
 }

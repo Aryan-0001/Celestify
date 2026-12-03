@@ -38,7 +38,8 @@ map updates once a second using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.
-You can zoom and change the observer coordinates. Pause the chart or scrub
+You can pinch to zoom or use the map’s − and + buttons (1× to 8×).
+Press Reset map zoom to return to the full, centered horizon view. Pause the chart or scrub
 in 15-minute steps up to 24 hours either side of the paused time; Live now
 returns to the real clock. The sky background shows the current twilight
 phase. Select an object and open the 24-hour planner for its approximate
