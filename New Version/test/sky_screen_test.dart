@@ -81,6 +81,76 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'a stalled catalog times out and late data cannot replace retry',
+    (tester) async {
+      final catalogs = _RetriableCatalogs();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            clock: () => DateTime.utc(2026, 12, 4, 20),
+            observerStore: _MemoryObserverStore(),
+            catalogBundle: catalogs,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pump();
+      expect(find.textContaining('Sky catalogs took too long'), findsOneWidget);
+
+      Future<void> searchFor(String name) async {
+        await tester.tap(find.byTooltip('Search sky objects'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), name);
+        await tester.pumpAndSettle();
+      }
+
+      await searchFor('Moon');
+      expect(find.widgetWithText(ListTile, 'Moon'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Tap to retry.'));
+      await tester.pumpAndSettle();
+      await searchFor('Polaris');
+      expect(find.widgetWithText(ListTile, 'Polaris'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+
+      // The response from the old stalled attempt arrives after the retry.
+      catalogs.firstStars.complete('[[2,"Stale star","",0,0,2]]');
+      await tester.pumpAndSettle();
+      await searchFor('Stale star');
+      expect(find.text('No matching catalog objects.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('a failed catalog does not wait for the other download', (
+    tester,
+  ) async {
+    final catalogs = _RetriableCatalogs(failDeepSky: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4, 20),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: catalogs,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.textContaining('Sky catalogs could not be loaded.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('took too long'), findsNothing);
+    catalogs.firstStars.completeError(StateError('late failure'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('search horizon status follows the live and paused map', (
     tester,
   ) async {
@@ -720,5 +790,29 @@ class _DeferredCatalogs extends _TestCatalogs {
   Future<String> loadString(String key, {bool cache = true}) async {
     await ready.future;
     return super.loadString(key, cache: cache);
+  }
+}
+
+// Model rootBundle's shared string cache with one unresolved request. Retry
+// only gets a fresh future if the screen evicts the pending entry.
+class _RetriableCatalogs extends _TestCatalogs {
+  _RetriableCatalogs({this.failDeepSky = false});
+
+  final bool failDeepSky;
+  final firstStars = Completer<String>();
+  bool retry = false;
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) {
+    if (!retry && key.endsWith('sky_stars.json')) return firstStars.future;
+    if (!retry && failDeepSky)
+      return Future.error(StateError('bad deep-sky response'));
+    return super.loadString(key, cache: cache);
+  }
+
+  @override
+  void evict(String key) {
+    if (key.endsWith('sky_stars.json')) retry = true;
+    super.evict(key);
   }
 }

@@ -16,6 +16,9 @@ const _maxMapZoom = 8.0;
 const _mapZoomStep = 1.5;
 const _targetMapZoom = 2.25;
 
+const _catalogLoadTimeout = Duration(seconds: 10);
+const _catalogAssets = ['assets/sky_stars.json', 'assets/sky_deep_sky.json'];
+
 class SkyScreen extends StatefulWidget {
   const SkyScreen({
     super.key,
@@ -267,12 +270,12 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
 
   Future<void> _loadCatalogs() async {
     final request = ++_catalogRequest;
+    final bundle = widget.catalogBundle ?? rootBundle;
     try {
-      final bundle = widget.catalogBundle ?? rootBundle;
-      final files = await Future.wait([
-        bundle.loadString('assets/sky_stars.json'),
-        bundle.loadString('assets/sky_deep_sky.json'),
-      ]);
+      final files = await Future.wait(
+        _catalogAssets.map((asset) => bundle.loadString(asset)),
+        eagerError: true,
+      ).timeout(_catalogLoadTimeout);
       final decoded = (jsonDecode(files.first) as List<dynamic>)
           .map((row) => SkyObject.fromHyg(row as List<dynamic>))
           .toList(growable: false);
@@ -292,11 +295,18 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
         _loading = false;
         _loadError = null;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted || request != _catalogRequest) return;
+      // CachingAssetBundle can retain an unresolved or invalid string.
+      // Discard just these entries so an explicit retry starts fresh.
+      for (final asset in _catalogAssets) {
+        bundle.evict(asset);
+      }
       setState(() {
         _loading = false;
-        _loadError = 'Sky catalogs could not be loaded.';
+        _loadError = error is TimeoutException
+            ? 'Sky catalogs took too long to load.'
+            : 'Sky catalogs could not be loaded.';
       });
     }
   }

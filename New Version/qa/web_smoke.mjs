@@ -25,6 +25,7 @@ const exceptions = [];
 const external = [];
 let next = 0;
 let fileChooser;
+let stalledCatalogRequest;
 ws.addEventListener('message', ({ data }) => {
   const msg = JSON.parse(data);
   if (msg.method === 'Runtime.exceptionThrown') {
@@ -38,6 +39,7 @@ ws.addEventListener('message', ({ data }) => {
     }
   }
   if (msg.method === 'Page.fileChooserOpened') fileChooser = msg.params;
+  if (msg.method === 'Fetch.requestPaused') stalledCatalogRequest = msg.params;
   if (!msg.id) return;
   const { resolve, reject } = callbacks.get(msg.id) ?? {};
   callbacks.delete(msg.id);
@@ -146,17 +148,30 @@ async function tabToNextField() {
     await send('Input.dispatchKeyEvent', {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
   }
 }
-async function editNumber(value) {
+async function waitForEditor(expectedValue = null) {
   await until(async () => evaluate(`(() => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-    return /^(INPUT|TEXTAREA)$/.test(active?.tagName);
-  })()`), 'observer coordinate editor has focus');
+    return /^(INPUT|TEXTAREA)$/.test(active?.tagName) &&
+      (${JSON.stringify(expectedValue)} === null || active.value === ${JSON.stringify(expectedValue)});
+  })()`), expectedValue === null ? 'text editor has focus' : 'editor contains the expected value');
+}
+async function openSearch(query) {
+  await tap(/^Search sky objects$/);
+  await locate(/^Name, Messier, NGC, IC or HIP$/);
+  // The accessibility node covers the route rather than the native editor.
+  await click({x:width/2,y:28});
+  await waitForEditor();
+  await send('Input.insertText', {text:query});
+}
+async function editNumber(value, previousValue) {
+  await waitForEditor(previousValue);
   await send('Input.dispatchKeyEvent', {type:'keyDown', key:'a', code:'KeyA',
     windowsVirtualKeyCode:65, modifiers:2, commands:['selectAll']});
   await send('Input.dispatchKeyEvent', {type:'keyUp', key:'a', code:'KeyA',
     windowsVirtualKeyCode:65, modifiers:2});
   await send('Input.insertText', {text:value});
+  await waitForEditor(value);
 }
 
 async function viewport(w, h) {
@@ -176,6 +191,41 @@ const autofillForms = `(() => {
   }
   return count(document);
 })()`;
+
+async function verifyCatalogRecovery() {
+  // Deliberately hold one local request open, rather than returning an error.
+  // Reload so the app must acquire its assets in a new document.
+  await send('Network.setCacheDisabled', {cacheDisabled:true});
+  await send('Fetch.enable', {
+    patterns:[{urlPattern:'*/assets/assets/sky_deep_sky.json',requestStage:'Request'}],
+  });
+  try {
+    await reload();
+    await until(() => stalledCatalogRequest, 'intercepted deep-sky catalog request');
+    const retryLabel = /^Sky catalogs took too long to load\. Tap to retry\.$/;
+    await locate(retryLabel);
+    await locate(/New Delhi \(default\)/);
+    await openSearch('Moon');
+    await searchRow('Moon', /geometric horizon · Live map · Solar system/);
+    await tap(/^Back$/);
+    // Finish the old request successfully after its deadline. A late
+    // response must not overwrite the fallback; only Retry reloads it.
+    await send('Fetch.continueRequest', {requestId:stalledCatalogRequest.requestId});
+    await send('Fetch.disable');
+    await until(async () => evaluate(`performance.getEntriesByType('resource')
+      .some(e => e.name.endsWith('/assets/assets/sky_deep_sky.json'))`),
+      'late original response finished');
+    await tap(retryLabel);
+    await locate(/8920 stars, 12099 deep-sky objects/);
+    await openSearch('Polaris');
+    await searchRow('Polaris', /Above geometric horizon · Live map · HIP 11767/);
+    await tap(/^Back$/);
+    console.log('Catalog recovery passed: held request, Solar System search, retry, and full catalog search.');
+  } finally {
+    await send('Fetch.disable');
+    await send('Network.setCacheDisabled', {cacheDisabled:false});
+  }
+}
 
 async function stackFixtureFiles(folder) {
   const files = [1, 2].map((n) => resolve(folder, `celestify-test-${n}.png`));
@@ -233,7 +283,7 @@ async function stackFixtureFiles(folder) {
   }
 }
 
-try {
+async function main() {
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Network.enable');
@@ -242,6 +292,12 @@ try {
   await enableAccessibility();
   await tap(homeSky);
   await locate(/8920 stars, 12099 deep-sky objects/);
+  if (process.env.CELESTIFY_STALL_CATALOG === '1') {
+    await verifyCatalogRecovery();
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(external, []);
+    return;
+  }
   await locate(/^Map zoom 1 times$/);
   await tap(/^Zoom in$/);
   await locate(/^Map zoom 1.5 times$/);
@@ -267,12 +323,7 @@ try {
   await tap(/^Live now$/);
   await locate(/^Pause$/);
   const formsBeforeSearch = await evaluate(autofillForms);
-  await tap(/^Search sky objects$/);
-  await locate(/^Name, Messier, NGC, IC or HIP$/);
-  // Flutter's accessibility node covers the route, not the editor's real
-  // tap target. Tap the toolbar input to focus, especially on mobile Chrome.
-  await click({x:width/2,y:28});
-  await send('Input.insertText', {text:'Sirius'});
+  await openSearch('Sirius');
   const sirius = await searchRow('Sirius', /(?:Above|Below) geometric horizon · Live map · HIP 32349/);
   await click(sirius);
   await tap(/^Open observing planner$/);
@@ -283,10 +334,7 @@ try {
   await tap(/^Close$/);
   // Polaris stays above the default New Delhi horizon, unlike Sirius.
   // Use it to exercise the actual locate action at any test clock time.
-  await tap(/^Search sky objects$/);
-  await locate(/^Name, Messier, NGC, IC or HIP$/);
-  await click({x:width/2,y:28});
-  await send('Input.insertText', {text:'Polaris'});
+  await openSearch('Polaris');
   const polaris = await searchRow('Polaris', /Above geometric horizon · Live map · HIP 11767/);
   await click(polaris);
   // Scroll along the edge, not on the chart, which handles zoom gestures.
@@ -311,9 +359,9 @@ try {
   await locate(/^Observer location$/);
   await sleep(250);
   await tabToNextField();
-  await editNumber('-33.87');
+  await editNumber('-33.87', '28.6139');
   await tabToNextField();
-  await editNumber('151.21');
+  await editNumber('151.21', '77.209');
   await tap(/^Apply location$/);
   await locate(/-33\.870°, 151\.210°/);
   // The paused preview and southern observer also apply inside search,
@@ -322,10 +370,7 @@ try {
   await send('Network.emulateNetworkConditions', {offline:true, ...network});
   await click(await reachMapControl('+1 hour'));
   await locate(/^Live now$/);
-  await tap(/^Search sky objects$/);
-  await locate(/^Name, Messier, NGC, IC or HIP$/);
-  await click({x:width/2,y:28});
-  await send('Input.insertText', {text:'Polaris'});
+  await openSearch('Polaris');
   await searchRow('Polaris', /Below geometric horizon · Paused map · HIP 11767/);
   await tap(/^Back$/);
   await click(await reachMapControl('Live now'));
@@ -351,6 +396,10 @@ try {
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
   console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search horizon status, planner, locate target, observer save/reload/reset, and corrupt observer storage.`);
+}
+
+try {
+  await main();
 } finally {
   ws.close();
 }

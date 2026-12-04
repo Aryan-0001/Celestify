@@ -40,6 +40,8 @@ Search results label each target above or below the geometric horizon at
 the map’s live or paused time and chosen location. Daylight and local
 conditions can still prevent viewing. Search becomes available once the
 local catalog finishes loading and reuses its index while Sky is open.
+If the catalog does not load, Sky offers a retry without disabling Solar
+System search or the observer controls.
 The map updates once a second
 using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
@@ -101,6 +103,8 @@ on localhost. In a separate, disposable Chrome profile with a local remote
 debugging port of 9222, run `node qa/web_smoke.mjs` (Node 22+).
 It exercises live/paused time, the real catalog search and the planner,
 and fails if the app makes non-local requests or throws JavaScript errors.
+On a viewport at least 640 pixels tall, set `CELESTIFY_STALL_CATALOG=1` to
+hold a catalog request open and test the fallback and retry in Chrome.
 For the optional offline picker, alignment, and four-mode PNG download check, first
 generate the fixtures from the [Android smoke checklist](qa/android_device_checklist.md),
 then run the browser check with `CELESTIFY_STACK_FIXTURES` set to that folder
