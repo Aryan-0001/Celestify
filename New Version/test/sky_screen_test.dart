@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:celestify_features/sky/observer_location.dart';
+import 'package:celestify_features/sky/sky_label_layout.dart';
 import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
@@ -338,6 +339,57 @@ void main() {
       find.text('Position unavailable · Live map · Solar system'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('tap a displaced planet label instead of the nearby marker', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4),
+          catalogBundle: _TestCatalogs(),
+          observerStore: _MemoryObserverStore(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chart = find.byType(InteractiveViewer);
+    final painted = find.descendant(
+      of: chart,
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter != null,
+      ),
+    );
+    final dynamic painter = tester.widget<CustomPaint>(painted).painter;
+    final labelLayout = painter.labelLayout as SkyLabelLayout;
+    final size = tester.getSize(chart);
+    Offset? labelPoint;
+    for (var y = 4.0; y < size.height - 4 && labelPoint == null; y += 2) {
+      for (var x = 4.0; x < size.width - 4; x += 2) {
+        if (labelLayout.hit(Offset(x, y)) == 'jupiter') {
+          labelPoint = Offset(x, y);
+          break;
+        }
+      }
+    }
+    expect(labelPoint, isNotNull);
+    final controller = tester
+        .widget<InteractiveViewer>(chart)
+        .transformationController!;
+    controller.value = Matrix4.diagonal3Values(1.5, 1.5, 1.5)
+      ..setTranslationRaw(-size.width / 4, -size.height / 4, 0);
+    await tester.pumpAndSettle();
+    final zoomed = MatrixUtils.transformPoint(controller.value, labelPoint!);
+    await tester.tapAt(tester.getTopLeft(chart) + zoomed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Open observing planner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan: Jupiter'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

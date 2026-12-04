@@ -49,6 +49,9 @@ The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.
 You can pinch to zoom or use the map’s − and + buttons (1× to 8×).
 Press Reset map zoom to return to the full, centered horizon view.
+Nearby planet names are repositioned when they would overlap. Tap a
+marker or its name to select it, or use Search even when a name cannot
+fit on the chart.
 Select an object above your horizon and tap Show on map in its details to
 zoom to its position. This does not follow the object as time advances; the
 24-hour planner still works for objects that are below your horizon.
