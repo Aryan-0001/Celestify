@@ -11,6 +11,41 @@ import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
 void main() {
+  testWidgets('search can be dismissed repeatedly before selecting', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+          clock: () => DateTime.utc(2026, 12, 4),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byTooltip('Search sky objects');
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Polaris');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Open observing planner'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Polaris');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Polaris'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Open observing planner'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('locate Sirius in the real chart and keep planner after it sets', (
     tester,
   ) async {

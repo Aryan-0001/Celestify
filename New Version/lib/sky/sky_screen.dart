@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -64,6 +65,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   String? _observerNotice;
   double _magnitude = 5;
   int _catalogRequest = 0;
+  int _searchRequest = 0;
 
   void _resizeChart(double size) {
     final previous = _viewSize ??= size;
@@ -313,13 +315,27 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _search(List<SkyObject> objects) async {
-    final selected = await showSearch<SkyObject?>(
-      context: context,
-      delegate: _ObjectSearch(objects),
-    );
-    if (!mounted || selected == null) return;
-    setState(() => _selection = selected.id);
-    _view.value = Matrix4.identity();
+    final request = ++_searchRequest;
+    final delegate = _ObjectSearch(objects);
+    try {
+      final selected = await showSearch<SkyObject?>(
+        context: context,
+        delegate: delegate,
+      );
+      if (!mounted || selected == null) return;
+      setState(() => _selection = selected.id);
+      _view.value = Matrix4.identity();
+    } finally {
+      // showSearch returns when popped, before the route's exit animation
+      // removes text-field and animation listeners from the delegate.
+      await delegate.routeCompleted;
+      delegate.dispose();
+      if (kIsWeb && request == _searchRequest) {
+        // Object queries are not autofill data. Leaving the context open
+        // retains hidden browser forms for every completed search.
+        TextInput.finishAutofillContext(shouldSave: false);
+      }
+    }
   }
 
   @override
@@ -825,6 +841,7 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
   _ObjectSearch(this.objects)
     : super(searchFieldLabel: 'Name, Messier, NGC, IC or HIP');
   final List<SkyObject> objects;
+  Future<Object?>? routeCompleted;
   static final _identifier = RegExp(r'\b(messier|m|ngc|ic|hip)\s*0*(\d+)');
   static String _catalogKey(String text) =>
       text.trim().toLowerCase().replaceAllMapped(
@@ -849,11 +866,15 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
     ),
   ];
   @override
-  Widget buildLeading(BuildContext context) => IconButton(
-    onPressed: () => close(context, null),
-    tooltip: 'Back',
-    icon: const Icon(Icons.arrow_back),
-  );
+  Widget buildLeading(BuildContext context) {
+    routeCompleted ??= ModalRoute.of(context)?.completed;
+    return IconButton(
+      onPressed: () => close(context, null),
+      tooltip: 'Back',
+      icon: const Icon(Icons.arrow_back),
+    );
+  }
+
   @override
   Widget buildResults(BuildContext context) => _list(context);
   @override

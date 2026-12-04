@@ -141,6 +141,15 @@ async function viewport(w, h) {
     `viewport ${w}x${h}`);
 }
 
+const autofillForms = `(() => {
+  function count(root) {
+    return root.querySelectorAll('form[id^="flt-af-"]').length +
+      [...root.querySelectorAll('*')].reduce((n, e) =>
+        n + (e.shadowRoot ? count(e.shadowRoot) : 0), 0);
+  }
+  return count(document);
+})()`;
+
 try {
   await send('Page.enable');
   await send('Runtime.enable');
@@ -174,6 +183,7 @@ try {
   assert.equal((await locate(/Sky time .* UTC/)).label, frozen);
   await tap(/^Live now$/);
   await locate(/^Pause$/);
+  const formsBeforeSearch = await evaluate(autofillForms);
   await tap(/^Search sky objects$/);
   await locate(/^Name, Messier, NGC, IC or HIP$/);
   // Flutter's accessibility node covers the route, not the editor's real
@@ -219,6 +229,8 @@ try {
   assert(focusTarget, 'Show on map is reachable for Polaris');
   await click(focusTarget);
   await locate(/^Map zoom 2.3 times$/);
+  await until(async () => await evaluate(autofillForms) === formsBeforeSearch,
+    'closed searches release their browser autofill forms');
 
   await locate(/^Set observer location$/);
   await tap(/^Set observer location$/);
