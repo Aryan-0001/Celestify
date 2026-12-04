@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'nearby_sky_objects.dart';
 import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_label_layout.dart';
@@ -393,6 +394,60 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _showNearbyObjects(
+    SkyObject current,
+    Iterable<SkyObject> choices,
+  ) async {
+    final options = choices.toList(growable: false);
+    if (options.isEmpty) return;
+    final chosen = await showDialog<SkyObject>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text('Near ${current.name}'),
+        contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text('These markers are close together at this zoom.'),
+            ),
+            for (final object in options.take(nearbySkyLimit))
+              ListTile(
+                title: Text(object.name),
+                subtitle: object.alias.isNotEmpty
+                    ? Text(object.alias)
+                    : object.isPlanetary
+                    ? const Text('Solar system')
+                    : object.deepSkyType == null
+                    ? null
+                    : Text(object.deepSkyType!),
+                onTap: () => Navigator.pop(context, object),
+              ),
+            if (options.length > nearbySkyLimit)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  'Showing the closest objects. Use Search for more.',
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    // Keep the current pan and zoom when switching between near markers.
+    setState(() => _selection = chosen.id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final frame = SkyFrame(_mapTime, _lat, _lon);
@@ -642,6 +697,42 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       equatorial: frame.equatorial(selected),
                       onClear: () => setState(() => _selection = null),
                       onPlan: () => _showObservingWindow(selected),
+                      nearbyAction: selectedPosition.alt < 0
+                          ? null
+                          : Builder(
+                              builder: (_) {
+                                final nearby = findNearbySkyObjects(
+                                  selected: selected,
+                                  position: selectedPosition,
+                                  plotted: visible,
+                                  radius: _radius(Size.square(chartSize)),
+                                );
+                                if (nearby.isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                return ValueListenableBuilder(
+                                  valueListenable: _view,
+                                  builder: (_, matrix, _) {
+                                    final choices = overlappingSkyObjectsAtZoom(
+                                      nearby,
+                                      matrix.getMaxScaleOnAxis(),
+                                    );
+                                    return choices.isEmpty
+                                        ? const SizedBox.shrink()
+                                        : TextButton.icon(
+                                            onPressed: () => _showNearbyObjects(
+                                              selected,
+                                              choices,
+                                            ),
+                                            icon: const Icon(
+                                              Icons.layers_outlined,
+                                            ),
+                                            label: const Text('Nearby objects'),
+                                          );
+                                  },
+                                );
+                              },
+                            ),
                       onShowOnMap: selectedPosition.alt >= 0
                           ? () => _showOnMap(selectedPosition, chartSize)
                           : null,
@@ -1011,12 +1102,14 @@ class _ObjectCard extends StatelessWidget {
     required this.onClear,
     required this.onPlan,
     required this.onShowOnMap,
+    this.nearbyAction,
   });
   final SkyObject object;
   final Horizon position;
   final Equatorial equatorial;
   final VoidCallback onClear, onPlan;
   final VoidCallback? onShowOnMap;
+  final Widget? nearbyAction;
 
   @override
   Widget build(BuildContext context) {
@@ -1068,6 +1161,7 @@ class _ObjectCard extends StatelessWidget {
                     icon: const Icon(Icons.center_focus_strong),
                     label: const Text('Show on map'),
                   ),
+                ?nearbyAction,
                 TextButton.icon(
                   onPressed: onPlan,
                   icon: const Icon(Icons.schedule),

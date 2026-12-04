@@ -394,6 +394,85 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('nearby choice selects distinct stars without moving the map', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final stars =
+        (jsonDecode(File('assets/sky_stars.json').readAsStringSync()) as List)
+            .where(
+              (row) =>
+                  ['Polaris', 'Mizar', 'Alcor', '79Zet UMa'].contains(row[1]),
+            )
+            .toList();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4),
+          catalogBundle: _TestCatalogs(stars: jsonEncode(stars)),
+          observerStore: _MemoryObserverStore(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chart = find.byType(InteractiveViewer);
+    final controller = tester
+        .widget<InteractiveViewer>(chart)
+        .transformationController!;
+    await tester.tapAt(tester.getTopLeft(chart) + const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Open observing planner'), findsNothing);
+    Future<void> select(String target) async {
+      await tester.tap(find.byTooltip('Search sky objects'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), target);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, target));
+      await tester.pumpAndSettle();
+    }
+
+    final nearby = find.text('Nearby objects');
+    final oldScroll = find.byType(Scrollable).first;
+    await select('Polaris');
+    await tester.scrollUntilVisible(
+      find.text('Polaris'),
+      70,
+      scrollable: oldScroll,
+    );
+    expect(nearby, findsNothing);
+    await select('Mizar');
+    controller.value = Matrix4.diagonal3Values(2, 2, 2)
+      ..setTranslationRaw(-88, -64, 0);
+    final previous = controller.value.clone();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(nearby, 85, scrollable: oldScroll);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(nearby);
+    await tester.pumpAndSettle();
+    expect(find.text('Near Mizar'), findsOneWidget);
+    expect(find.text('79Zet UMa'), findsOneWidget);
+    final alcor = find.widgetWithText(ListTile, 'Alcor');
+    await tester.ensureVisible(alcor);
+    await tester.pumpAndSettle();
+    await tester.tap(alcor);
+    await tester.pumpAndSettle();
+    expect(controller.value, previous);
+    expect(find.text('Near Mizar'), findsNothing);
+    await tester.tap(find.byTooltip('Open observing planner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan: Alcor'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('locate Sirius in the real chart and keep planner after it sets', (
     tester,
   ) async {
