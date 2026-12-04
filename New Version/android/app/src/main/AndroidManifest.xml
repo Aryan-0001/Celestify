@@ -2,6 +2,8 @@
     <application
         android:label="celestify_features"
         android:name="${applicationName}"
+        android:fullBackupContent="@xml/observer_backup_rules"
+        android:dataExtractionRules="@xml/observer_data_extraction_rules"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
