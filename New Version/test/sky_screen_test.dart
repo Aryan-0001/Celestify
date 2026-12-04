@@ -47,6 +47,40 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('search waits for the catalog instead of opening a stale list', (
+    tester,
+  ) async {
+    final catalogs = _DeferredCatalogs();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: catalogs,
+        ),
+      ),
+    );
+    await tester.pump();
+    final search = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == 'Search sky objects',
+    );
+    expect(tester.widget<IconButton>(search).onPressed, isNull);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .semanticsLabel,
+      'Loading sky catalogs',
+    );
+    catalogs.ready.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'HIP 11767');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Polaris'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('search horizon status follows the live and paused map', (
     tester,
   ) async {
@@ -677,4 +711,14 @@ class _DeferredObserverStore extends _MemoryObserverStore {
 
   @override
   Future<ObserverLocation?> load() => loaded.future;
+}
+
+class _DeferredCatalogs extends _TestCatalogs {
+  final ready = Completer<void>();
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) async {
+    await ready.future;
+    return super.loadString(key, cache: cache);
+  }
 }

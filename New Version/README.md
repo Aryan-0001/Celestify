@@ -38,7 +38,9 @@ transfer, so you can set them again on a new device. Search
 for an object to see its coordinates even when it is below the horizon.
 Search results label each target above or below the geometric horizon at
 the map’s live or paused time and chosen location. Daylight and local
-conditions can still prevent viewing. The map updates once a second
+conditions can still prevent viewing. Search becomes available once the
+local catalog finishes loading and reuses its index while Sky is open.
+The map updates once a second
 using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
@@ -111,6 +113,12 @@ then `/tmp/sky-benchmark` from this directory. This uses the bundled
 catalogs at maximum chart density and compares the chart's direct projection
 with the general coordinate transform. It does not measure rendering,
 battery use, or Android device performance.
+
+Search benchmark (with the complete bundled catalogs): run
+`dart compile exe qa/sky_search_benchmark.dart -o /tmp/sky-search` then
+`/tmp/sky-search`. It checks result order and reports first-query and
+repeat-query timings separately. This measures desktop search logic only,
+not Android or rendered search latency.
 
 ## Android release gates
 

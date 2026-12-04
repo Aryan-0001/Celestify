@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_math.dart';
+import 'sky_search_index.dart';
 
 const _minMapZoom = 1.0;
 const _maxMapZoom = 8.0;
@@ -43,10 +44,11 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   DateTime _readClock() => (widget.clock?.call() ?? DateTime.now()).toUtc();
   DateTime get _mapTime => (_previewBase ?? _now).add(_offset);
   List<SkyObject> _stars = const [];
-  List<SkyObject> _deepSky = const [];
+  int _deepSkyCount = 0;
   List<SkyObject> _brightDeepSky = const [];
   bool _showDeepSky = false;
   Map<String, SkyObject> _catalogById = const {};
+  SkySearchIndex _catalogSearch = SkySearchIndex(const []);
   String? _selection;
   String? _loadError;
   bool _loading = true;
@@ -278,10 +280,12 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           .map((row) => SkyObject.fromOpenNgc(row as List<dynamic>))
           .toList(growable: false);
       if (!mounted || request != _catalogRequest) return;
+      final search = SkySearchIndex(decoded.followedBy(deep));
       setState(() {
         _stars = decoded;
-        _deepSky = deep;
+        _deepSkyCount = deep.length;
         _brightDeepSky = deep.where((object) => object.magnitude <= 9).toList();
+        _catalogSearch = search;
         _catalogById = {
           for (final object in [...decoded, ...deep]) object.id: object,
         };
@@ -351,9 +355,9 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _search(List<SkyObject> objects) async {
+  Future<void> _search(List<SkyObject> bodies) async {
     final request = ++_searchRequest;
-    final delegate = _ObjectSearch(objects, _searchSky());
+    final delegate = _ObjectSearch(_catalogSearch, bodies, _searchSky());
     _activeSearch = delegate;
     try {
       final selected = await showSearch<SkyObject?>(
@@ -430,7 +434,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
             ),
           IconButton(
             tooltip: 'Search sky objects',
-            onPressed: () => _search([...bodies, ..._stars, ..._deepSky]),
+            onPressed: _loading ? null : () => _search(bodies),
             icon: const Icon(Icons.search),
           ),
           IconButton(
@@ -528,7 +532,10 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(notice, textAlign: TextAlign.center),
                   ),
-                if (_loading) const LinearProgressIndicator(),
+                if (_loading)
+                  const LinearProgressIndicator(
+                    semanticsLabel: 'Loading sky catalogs',
+                  ),
                 if (_loadError != null)
                   Center(
                     child: TextButton(
@@ -662,7 +669,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                             setState(() => _showDeepSky = value),
                       ),
                       Text(
-                        '${_stars.length} stars, ${_deepSky.length} deep-sky objects, Sun, Moon and 7 planets. '
+                        '${_stars.length} stars, $_deepSkyCount deep-sky objects, Sun, Moon and 7 planets. '
                         'Positions update every second; approximate, not telescope alignment data. '
                         'Terrain, refraction, weather and light pollution are not modeled.',
                         style: Theme.of(context).textTheme.bodySmall,
@@ -896,10 +903,11 @@ class _SearchSky {
 }
 
 class _ObjectSearch extends SearchDelegate<SkyObject?> {
-  _ObjectSearch(this.objects, _SearchSky initial)
+  _ObjectSearch(this.index, this.bodies, _SearchSky initial)
     : sky = ValueNotifier(initial),
       super(searchFieldLabel: 'Name, Messier, NGC, IC or HIP');
-  final List<SkyObject> objects;
+  final SkySearchIndex index;
+  final List<SkyObject> bodies;
   final ValueNotifier<_SearchSky> sky;
   Future<Object?>? routeCompleted;
 
@@ -908,21 +916,6 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
     sky.dispose();
     super.dispose();
   }
-
-  static final _identifier = RegExp(r'\b(messier|m|ngc|ic|hip)\s*0*(\d+)');
-  static String _catalogKey(String text) =>
-      text.trim().toLowerCase().replaceAllMapped(
-        _identifier,
-        (match) => '${match[1] == 'messier' ? 'm' : match[1]}${match[2]}',
-      );
-  late final _index = [
-    for (final object in objects)
-      (
-        object,
-        _catalogKey(object.name),
-        object.alias.split('·').map(_catalogKey).toList(growable: false),
-      ),
-  ];
 
   @override
   List<Widget> buildActions(BuildContext context) => [
@@ -948,22 +941,7 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
   Widget buildSuggestions(BuildContext context) => _list(context);
 
   Widget _list(BuildContext context) {
-    final needle = _catalogKey(query);
-    final exact = <SkyObject>[], partial = <SkyObject>[];
-    if (needle.isEmpty) {
-      partial.addAll(objects.take(60));
-    } else {
-      for (final (object, name, aliases) in _index) {
-        if (name == needle || aliases.contains(needle)) {
-          exact.add(object);
-        } else if (partial.length < 60 &&
-            (name.contains(needle) ||
-                aliases.any((alias) => alias.contains(needle)))) {
-          partial.add(object);
-        }
-      }
-    }
-    final matching = [...exact, ...partial].take(60).toList();
+    final matching = index.search(query, bodies: bodies);
     if (matching.isEmpty) {
       return const Center(child: Text('No matching catalog objects.'));
     }
