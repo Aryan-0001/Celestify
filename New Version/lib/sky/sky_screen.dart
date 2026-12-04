@@ -291,8 +291,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           object.id != _selection) {
         continue;
       }
-      final p = frame.position(object);
-      if (p.alt >= 0) visible.add((object, p));
+      final p = frame.visiblePosition(object);
+      if (p != null) visible.add((object, p));
     }
     final sunPosition = bodies.isEmpty ? null : frame.position(bodies.first);
     final light = sunPosition == null ? null : skyLight(sunPosition.alt);

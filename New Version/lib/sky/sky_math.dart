@@ -45,7 +45,26 @@ class SkyObject {
     this.isPlanetary = false,
     this.distanceEarthRadii,
     this.deepSkyType,
-  });
+  }) : _catalogVector = null;
+
+  SkyObject._catalog(
+    this.id,
+    this.name,
+    this.alias,
+    this.position,
+    this.magnitude, {
+    this.deepSkyType,
+  }) : isPlanetary = false,
+       distanceEarthRadii = null,
+       _catalogVector = _unitVector(position);
+
+  static (double, double, double) _unitVector(Equatorial position) {
+    final a = _rad(position.ra);
+    final d = _rad(position.dec);
+    final cosD = math.cos(d);
+    return (math.cos(a) * cosD, math.sin(a) * cosD, math.sin(d));
+  }
+
   final String id;
   final String name;
   final String alias;
@@ -56,9 +75,10 @@ class SkyObject {
   final bool isPlanetary;
   final double? distanceEarthRadii;
   final String? deepSkyType;
+  final (double, double, double)? _catalogVector;
   bool get isDeepSky => deepSkyType != null;
 
-  static SkyObject fromHyg(List<dynamic> row) => SkyObject(
+  static SkyObject fromHyg(List<dynamic> row) => SkyObject._catalog(
     'hyg-${row[0]}',
     row[1] as String,
     (row[2] as String).isEmpty ? '' : 'HIP ${row[2]}',
@@ -66,7 +86,7 @@ class SkyObject {
     (row[5] as num).toDouble(),
   );
 
-  static SkyObject fromOpenNgc(List<dynamic> row) => SkyObject(
+  static SkyObject fromOpenNgc(List<dynamic> row) => SkyObject._catalog(
     'ngc-${row[0]}',
     row[1] as String,
     row[2] as String,
@@ -98,6 +118,10 @@ class SkyFrame {
   final double centuries;
   final double sidereal;
   late final double _ze, _z, _theta, _sinTheta, _cosTheta, _sinLat, _cosLat;
+  late final double _sinZe = math.sin(_ze);
+  late final double _cosZe = math.cos(_ze);
+  late final double _cosHourZero = math.cos(_rad(sidereal) - _z);
+  late final double _sinHourZero = math.sin(_rad(sidereal) - _z);
 
   static double _gmst(double jd) {
     final d = jd - 2451545.0;
@@ -136,11 +160,13 @@ class SkyFrame {
     // Observer assumed at sea level on a spherical Earth. Correct parallax
     // in the radial direction; most important for the nearby Moon.
     if (distanceEarthRadii != null) u -= 1 / distanceEarthRadii;
-    return Horizon(
-      wrapDegrees(_deg(math.atan2(e, n))),
-      _deg(math.atan2(u, math.sqrt(e * e + n * n))),
-    );
+    return _horizon(e, n, u);
   }
+
+  static Horizon _horizon(double e, double n, double u) => Horizon(
+    wrapDegrees(_deg(math.atan2(e, n))),
+    _deg(math.atan2(u, math.sqrt(e * e + n * n))),
+  );
 
   Equatorial equatorial(SkyObject object) =>
       object.isPlanetary && object.id == 'moon'
@@ -149,6 +175,32 @@ class SkyFrame {
 
   Horizon position(SkyObject object) =>
       local(equatorial(object), distanceEarthRadii: object.distanceEarthRadii);
+
+  /// Chart-only position, or null below the geometric horizon.
+  ///
+  /// Rotate the fixed J2000 vector directly into local east/north/up. This
+  /// avoids an intermediate RA/Dec conversion for every catalog entry on
+  /// every tick, while retaining the exact epoch and observer of this frame.
+  Horizon? visiblePosition(SkyObject object) {
+    if (object._catalogVector case (final x, final y, final z)) {
+      final precessionX = x * _cosZe - y * _sinZe;
+      final equatorialX = precessionX * _cosTheta - z * _sinTheta;
+      final equatorialY = x * _sinZe + y * _cosZe;
+      final equatorialZ = precessionX * _sinTheta + z * _cosTheta;
+      final meridian = equatorialX * _cosHourZero + equatorialY * _sinHourZero;
+      final up = equatorialZ * _sinLat + meridian * _cosLat;
+      // Use the general path at the boundary and at the azimuth singularity
+      // to keep rounding from changing whether (or where) an object appears.
+      if (up < -1e-10) return null;
+      if (up > 1e-10 && up < 1 - 1e-12) {
+        final east = equatorialY * _cosHourZero - equatorialX * _sinHourZero;
+        final north = equatorialZ * _cosLat - meridian * _sinLat;
+        return _horizon(east, north, up);
+      }
+    }
+    final p = position(object);
+    return p.alt >= 0 ? p : null;
+  }
 
   List<SkyObject> solarSystem() {
     if (instant.year < 1800 || instant.year > 2050) return [];

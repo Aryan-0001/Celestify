@@ -1,11 +1,72 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:celestify_features/sky/observer_location.dart';
+import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
 void main() {
+  testWidgets('chart filters faint stars and retains a selected target', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1040));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final time = DateTime.utc(2026, 12, 4, 21);
+    final observer = ObserverLocation.newDelhi;
+    final frame = SkyFrame(time, observer.latitude, observer.longitude);
+    final overhead = frame.sidereal;
+    final below = wrapDegrees(overhead + 180);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => time,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(
+            stars: jsonEncode([
+              [1, 'Faint test star', '', overhead, 0, 6.2],
+              [2, 'Below-horizon star', '', below, 0, 6.2],
+            ]),
+            deep: jsonEncode([
+              ['NGC999', 'Test galaxy', '', overhead, 0, 8.5, 'Galaxy'],
+            ]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    int visibleCount() {
+      final count = RegExp(r'(\d+) objects above the geometric horizon');
+      final label = tester.widget<Text>(find.textContaining(count)).data!;
+      return int.parse(count.firstMatch(label)!.group(1)!);
+    }
+
+    final initial = visibleCount();
+    final slider = find.byType(Slider);
+    tester.widget<Slider>(slider).onChanged!(6.5);
+    await tester.pumpAndSettle();
+    expect(visibleCount(), initial + 1);
+    final layer = find.text('Plot brighter deep-sky objects');
+    await tester.tap(layer);
+    await tester.pumpAndSettle();
+    expect(visibleCount(), initial + 2);
+    tester.widget<Slider>(slider).onChanged!(2);
+    await tester.pumpAndSettle();
+    expect(visibleCount(), initial + 1);
+
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Faint test star');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Faint test star'));
+    await tester.pumpAndSettle();
+    expect(visibleCount(), initial + 2);
+    expect(find.text('Faint test star'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'search a real star, inspect coordinates and edit observing location',
     (tester) async {
@@ -257,6 +318,13 @@ void main() {
 }
 
 class _TestCatalogs extends CachingAssetBundle {
+  _TestCatalogs({
+    this.stars = '[[1,"Polaris","11767",37.95,89.26,2.0]]',
+    this.deep = '[]',
+  });
+
+  final String stars;
+  final String deep;
   bool fail = false;
 
   @override
@@ -265,9 +333,7 @@ class _TestCatalogs extends CachingAssetBundle {
   @override
   Future<String> loadString(String key, {bool cache = true}) async {
     if (fail) throw StateError('test asset failure');
-    return key.endsWith('sky_stars.json')
-        ? '[[1,"Polaris","11767",37.95,89.26,2.0]]'
-        : '[]';
+    return key.endsWith('sky_stars.json') ? stars : deep;
   }
 }
 

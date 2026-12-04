@@ -79,6 +79,13 @@ debugging port of 9222, run `node qa/web_smoke.mjs` (Node 22+).
 It exercises live/paused time, the real catalog search and the planner,
 and fails if the app makes non-local requests or throws JavaScript errors.
 
+To measure the chart's catalog-coordinate calculation separately, run
+`dart compile exe qa/sky_projection_benchmark.dart -o /tmp/sky-benchmark`
+then `/tmp/sky-benchmark` from this directory. This uses the bundled
+catalogs at maximum chart density and compares the chart's direct projection
+with the general coordinate transform. It does not measure rendering,
+battery use, or Android device performance.
+
 ## Android release gates
 
 This is the standalone New Version project, not a drop-in replacement for
