@@ -251,15 +251,15 @@ class _StackingScreenState extends State<StackingScreen> {
                 for (final reason in result.rejected) Text('Skipped: $reason'),
               ],
               const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.memory(result.png, fit: BoxFit.contain),
-              ),
-              const SizedBox(height: 12),
               FilledButton.tonalIcon(
                 onPressed: _busy ? null : _save,
                 icon: const Icon(Icons.download),
                 label: const Text('Save stacked PNG'),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.memory(result.png, fit: BoxFit.contain),
               ),
             ],
           ],

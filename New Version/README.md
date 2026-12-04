@@ -76,6 +76,14 @@ combined. No images are uploaded.
 This release does not handle FITS/RAW, lens-distortion correction, large scale changes, mismatched dimensions, or calibration frames. Field rotation within a single exposure
 cannot be undone. Keep the original captures for further processing.
 
+For a repeatable desktop load check, compile
+`dart compile exe qa/stacking_load_benchmark.dart -o /tmp/celestify-stacking-load`.
+Run `/tmp/celestify-stacking-load make /tmp/celestify-load-inputs 10` once
+with a new folder, then `/tmp/celestify-stacking-load run /tmp/celestify-load-inputs 10`.
+The two steps keep fixture generation out of the timing. It checks that
+synthetic 12 MP JPEGs align and stay within the output resolution limit,
+and reports desktop process memory and time. It is not a measurement of
+phone performance or a worst-case compressed file benchmark.
 
 ## Repeat the web smoke check
 
@@ -84,6 +92,11 @@ on localhost. In a separate, disposable Chrome profile with a local remote
 debugging port of 9222, run `node qa/web_smoke.mjs` (Node 22+).
 It exercises live/paused time, the real catalog search and the planner,
 and fails if the app makes non-local requests or throws JavaScript errors.
+For the optional offline picker, alignment, and four-mode PNG download check, first
+generate the fixtures from the [Android smoke checklist](qa/android_device_checklist.md),
+then run the browser check with `CELESTIFY_STACK_FIXTURES` set to that folder
+and a viewport at least 640 pixels high. This verifies the browser picker,
+not Android's picker.
 
 To measure the chart's catalog-coordinate calculation separately, run
 `dart compile exe qa/sky_projection_benchmark.dart -o /tmp/sky-benchmark`
@@ -103,6 +116,8 @@ Start Android builds with `flutter pub get` (or
 For an ARM64-only test APK, use
 `flutter build apk --debug --split-per-abi --target-platform android-arm64`.
 The result is `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`.
+Use the [real-phone smoke checklist](qa/android_device_checklist.md) for
+offline Sky, persistence, rotation, photo picking, and PNG export.
 Before handing over a test APK, run
 `bash qa/verify_android_test_apk.sh path/to/test.apk`
 with the Android SDK and JDK configured. It checks the APK signature and
@@ -115,6 +130,11 @@ a narrowed Flutter build, leaving the app engine missing for one or more
 advertised devices. Run
 `bash qa/verify_android_bundle_abis.sh build/app/outputs/bundle/release/app-release.aab`
 to check that each advertised architecture contains the app and plugin libraries.
+To exercise [bundletool's device-specific packaging](https://developer.android.com/tools/bundletool),
+run `bash qa/verify_android_device_splits.sh path/to/app-release.aab` with
+the SDK, JDK and `bundletool` command configured. It creates local QA splits
+with a temporary test key, verifies signatures and native-library alignment,
+and does not install or upload anything.
 
 - Test install and launch on a low/midrange Android phone and a current
   Android emulator or phone. Repeat offline, across pause/resume and rotation,

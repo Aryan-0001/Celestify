@@ -2,6 +2,10 @@
 // 127.0.0.1:8080 and launch Chrome with --remote-debugging-port=9222.
 // Usage: node qa/web_smoke.mjs [http://127.0.0.1:8080] [widthxheight]
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const app = process.argv[2] ?? 'http://127.0.0.1:8080';
@@ -20,6 +24,7 @@ const callbacks = new Map();
 const exceptions = [];
 const external = [];
 let next = 0;
+let fileChooser;
 ws.addEventListener('message', ({ data }) => {
   const msg = JSON.parse(data);
   if (msg.method === 'Runtime.exceptionThrown') {
@@ -32,6 +37,7 @@ ws.addEventListener('message', ({ data }) => {
       external.push(url.href);
     }
   }
+  if (msg.method === 'Page.fileChooserOpened') fileChooser = msg.params;
   if (!msg.id) return;
   const { resolve, reject } = callbacks.get(msg.id) ?? {};
   callbacks.delete(msg.id);
@@ -150,6 +156,62 @@ const autofillForms = `(() => {
   return count(document);
 })()`;
 
+async function stackFixtureFiles(folder) {
+  const files = [1, 2].map((n) => resolve(folder, `celestify-test-${n}.png`));
+  const output = await mkdtemp(join(tmpdir(), 'celestify-browser-download-'));
+  try {
+    await send('DOM.enable');
+    await send('Page.setInterceptFileChooserDialog', { enabled: true });
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: output });
+    await tap(/^Back$/);
+    await tap(/^Stacking\s+Align frames by their stars and save a stacked PNG\.?$/);
+    await locate(/^Choose images$/);
+    await send('Network.emulateNetworkConditions', {
+      offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
+    });
+    await tap(/^Choose images$/);
+    const chooser = await until(async () => fileChooser, 'the browser file picker opens');
+    assert(chooser.backendNodeId, 'The native browser file input was not found');
+    await send('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files });
+    await locate(/2 frames selected/);
+    const digests = new Set();
+    for (const [label, file] of [
+      ['Average', 'average'], ['Brighten', 'lighten'], ['Darken', 'darken'], ['Overlay', 'overlay'],
+    ]) {
+      if (label !== 'Average') {
+        await tap(new RegExp(`^${label}$`));
+        await until(async () => !(await evaluate(labels)).some(({ label: text }) =>
+          text === 'Save stacked PNG'), 'changing blend clears the old result');
+      }
+      await tap(/^Align and stack$/);
+      await locate(/2 of 2 frames used.*196.*172/);
+      // This action must be visible before the full-width preview.
+      const save = await until(async () => (await evaluate(labels)).find(({ label, y }) =>
+        label === 'Save stacked PNG' && y > 56 && y < height - 5),
+        'the stacked PNG can be saved without scrolling past the preview');
+      await click(save);
+      const png = await until(async () => {
+        try { return await readFile(join(output, `celestify-${file}-stack.png`)); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }, `${label} PNG download completes`);
+      assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.equal(png.readUInt32BE(16), 196);
+      assert.equal(png.readUInt32BE(20), 172);
+      const digest = createHash('sha256').update(png).digest('hex');
+      assert(!digests.has(digest), `${label} must produce a distinct PNG for these fixtures`);
+      digests.add(digest);
+    }
+    console.log('Offline Chrome picker and distinct PNG export in all four blend modes passed.');
+  } finally {
+    await send('Network.emulateNetworkConditions', {
+      offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
+    await send('Page.setInterceptFileChooserDialog', { enabled: false });
+    await send('Browser.setDownloadBehavior', { behavior: 'default' });
+    await rm(output, { recursive: true, force: true });
+  }
+}
+
 try {
   await send('Page.enable');
   await send('Runtime.enable');
@@ -256,6 +318,9 @@ try {
   await reload();
   await locate(/New Delhi \(default\)/);
   await evaluate(`localStorage.removeItem('celestify.sky.observer.v1')`);
+  if (process.env.CELESTIFY_STACK_FIXTURES) {
+    await stackFixtureFiles(process.env.CELESTIFY_STACK_FIXTURES);
+  }
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
   console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search, planner, locate target, observer save/reload/reset, and corrupt observer storage.`);
