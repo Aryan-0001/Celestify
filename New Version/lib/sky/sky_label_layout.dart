@@ -72,9 +72,8 @@ class SkyLabelLayout {
         // Returning labels can keep existing slots with slightly less
         // clearance than is needed to occupy a new slot.
         final clearance = slot == previous ? 1.0 : 3.0;
-        if (occupied.every(
-          (other) => !rect.inflate(clearance).overlaps(other),
-        )) {
+        final padded = rect.inflate(clearance);
+        if (occupied.every((other) => !padded.overlaps(other))) {
           final moved = (rect.center - wanted.center).distanceSquared > 9;
           placed[r.id] = (
             rect: rect,
@@ -91,8 +90,9 @@ class SkyLabelLayout {
           var score = 0.0;
           for (final reserved in occupied) {
             final intersection = rect.intersect(reserved);
-            if (!intersection.isEmpty)
+            if (!intersection.isEmpty) {
               score += intersection.width * intersection.height;
+            }
           }
           if (score < fallbackScore) {
             fallbackScore = score;

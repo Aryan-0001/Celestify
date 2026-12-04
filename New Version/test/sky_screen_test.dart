@@ -857,8 +857,9 @@ class _RetriableCatalogs extends _TestCatalogs {
   @override
   Future<String> loadString(String key, {bool cache = true}) {
     if (!retry && key.endsWith('sky_stars.json')) return firstStars.future;
-    if (!retry && failDeepSky)
+    if (!retry && failDeepSky) {
       return Future.error(StateError('bad deep-sky response'));
+    }
     return super.loadString(key, cache: cache);
   }
 
