@@ -109,6 +109,12 @@ with the Android SDK and JDK configured. It checks the APK signature and
 that every packaged architecture includes the Flutter engine and JNI library,
 and that the observer preferences and Android file picker plugins are registered.
 This is a packaging check, not a substitute for a phone test.
+For a release candidate, use `flutter build appbundle --release` with its
+default architecture selection. Some plugins package more architectures than
+a narrowed Flutter build, leaving the app engine missing for one or more
+advertised devices. Run
+`bash qa/verify_android_bundle_abis.sh build/app/outputs/bundle/release/app-release.aab`
+to check that each advertised architecture contains the app and plugin libraries.
 
 - Test install and launch on a low/midrange Android phone and a current
   Android emulator or phone. Repeat offline, across pause/resume and rotation,
