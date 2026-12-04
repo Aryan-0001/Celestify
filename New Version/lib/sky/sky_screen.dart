@@ -12,6 +12,7 @@ import 'sky_math.dart';
 const _minMapZoom = 1.0;
 const _maxMapZoom = 8.0;
 const _mapZoomStep = 1.5;
+const _targetMapZoom = 2.25;
 
 class SkyScreen extends StatefulWidget {
   const SkyScreen({
@@ -31,6 +32,8 @@ class SkyScreen extends StatefulWidget {
 
 class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   final _view = TransformationController();
+  final _pageScroll = ScrollController();
+  final _chartKey = GlobalKey();
   double? _viewSize;
   double? _pendingViewSize;
   late DateTime _now;
@@ -92,6 +95,29 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           0,
         );
     });
+  }
+
+  Future<void> _showOnMap(Horizon position, double chartSize) async {
+    final zoom = math.max(_targetMapZoom, _view.value.getMaxScaleOnAxis());
+    _view.value = _centerChart(
+      _plot(position, Size.square(chartSize)),
+      chartSize,
+      zoom,
+    );
+    // The chart can be outside ListView's cache on a short screen.
+    if (_chartKey.currentContext == null && _pageScroll.hasClients) {
+      _pageScroll.jumpTo(0);
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    final chart = _chartKey.currentContext;
+    if (chart != null && chart.mounted) {
+      await Scrollable.ensureVisible(
+        chart,
+        alignment: .5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   @override
@@ -196,6 +222,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     _clock?.cancel();
     _observerDeadline?.cancel();
     _view.dispose();
+    _pageScroll.dispose();
     super.dispose();
   }
 
@@ -367,6 +394,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
             );
             _resizeChart(chartSize);
             return ListView(
+              controller: _pageScroll,
               children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -462,6 +490,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                 _SkyZoomToolbar(controller: _view, chartSize: chartSize),
                 Center(
                   child: SizedBox.square(
+                    key: _chartKey,
                     dimension: chartSize,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(14),
@@ -530,6 +559,9 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       equatorial: frame.equatorial(selected),
                       onClear: () => setState(() => _selection = null),
                       onPlan: () => _showObservingWindow(selected),
+                      onShowOnMap: selectedPosition.alt >= 0
+                          ? () => _showOnMap(selectedPosition, chartSize)
+                          : null,
                     ),
                   )
                 else
@@ -635,15 +667,9 @@ class _SkyZoomToolbar extends StatelessWidget {
     }
     final center = Offset(chartSize / 2, chartSize / 2);
     final anchor = controller.toScene(center);
-    final minTranslation = chartSize * (1 - target);
     // Keep the point at the viewport center in place unless doing so
     // would leave a blank margin past the edge of the chart.
-    controller.value = Matrix4.diagonal3Values(target, target, target)
-      ..setTranslationRaw(
-        (center.dx - anchor.dx * target).clamp(minTranslation, 0),
-        (center.dy - anchor.dy * target).clamp(minTranslation, 0),
-        0,
-      );
+    controller.value = _centerChart(anchor, chartSize, target);
   }
 
   @override
@@ -890,11 +916,13 @@ class _ObjectCard extends StatelessWidget {
     required this.equatorial,
     required this.onClear,
     required this.onPlan,
+    required this.onShowOnMap,
   });
   final SkyObject object;
   final Horizon position;
   final Equatorial equatorial;
   final VoidCallback onClear, onPlan;
+  final VoidCallback? onShowOnMap;
 
   @override
   Widget build(BuildContext context) {
@@ -937,10 +965,21 @@ class _ObjectCard extends StatelessWidget {
             const Text(
               'RA/Dec: mean of date · Alt/Az: geometric, azimuth from north',
             ),
-            TextButton.icon(
-              onPressed: onPlan,
-              icon: const Icon(Icons.schedule),
-              label: const Text('Plan next 24 hours'),
+            Wrap(
+              spacing: 8,
+              children: [
+                if (onShowOnMap != null)
+                  TextButton.icon(
+                    onPressed: onShowOnMap,
+                    icon: const Icon(Icons.center_focus_strong),
+                    label: const Text('Show on map'),
+                  ),
+                TextButton.icon(
+                  onPressed: onPlan,
+                  icon: const Icon(Icons.schedule),
+                  label: const Text('Plan next 24 hours'),
+                ),
+              ],
             ),
           ],
         ),
@@ -962,6 +1001,16 @@ String _utcMinute(DateTime time) =>
     '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
 
 double _radius(Size size) => math.min(size.width, size.height) * .435;
+Matrix4 _centerChart(Offset anchor, double size, double zoom) {
+  final center = size / 2;
+  final boundary = size * (1 - zoom);
+  return Matrix4.diagonal3Values(zoom, zoom, zoom)..setTranslationRaw(
+    (center - anchor.dx * zoom).clamp(boundary, 0),
+    (center - anchor.dy * zoom).clamp(boundary, 0),
+    0,
+  );
+}
+
 Offset _plot(Horizon p, Size size) {
   final center = size.center(Offset.zero);
   final angle = p.az * math.pi / 180;

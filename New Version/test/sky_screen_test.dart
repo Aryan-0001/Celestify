@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +11,95 @@ import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
 void main() {
+  testWidgets('locate Sirius in the real chart and keep planner after it sets', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var now = DateTime.utc(2026, 12, 4, 16);
+    final stars = File('assets/sky_stars.json').readAsStringSync();
+    final sirius = (jsonDecode(stars) as List)
+        .map((r) => SkyObject.fromHyg(r as List<dynamic>))
+        .singleWhere((o) => o.name == 'Sirius');
+    final location = ObserverLocation.newDelhi;
+    final frame = SkyFrame(now, location.latitude, location.longitude);
+    final position = frame.position(sirius);
+    expect(position.alt, inInclusiveRange(0, 10));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => now,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(
+            stars: stars,
+            deep: File('assets/sky_deep_sky.json').readAsStringSync(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scroll = find.byType(Scrollable).first;
+    Future<void> reach(Finder finder, double delta) async {
+      await tester.scrollUntilVisible(finder, delta, scrollable: scroll);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> select(String name) async {
+      await tester.tap(find.byTooltip('Search sky objects'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), name);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, name));
+      await tester.pumpAndSettle();
+    }
+
+    final show = find.text('Show on map');
+    final viewer = find.byType(InteractiveViewer);
+    final controller = tester
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    await select('Sirius');
+    await reach(show, 100);
+    // Search alone leaves the chart at full scale; locate is a deliberate action.
+    expect(controller.value.getMaxScaleOnAxis(), 1);
+    await tester.tap(show);
+    await tester.pumpAndSettle();
+    final size = tester.getSize(viewer);
+    final center = size.center(Offset.zero);
+    final radius = size.width * .435 * (90 - position.alt) / 90;
+    final theta = position.az * math.pi / 180;
+    final point =
+        center + Offset(radius * math.sin(theta), -radius * math.cos(theta));
+    final focus = MatrixUtils.transformPoint(controller.value, point);
+    expect(controller.value.getMaxScaleOnAxis(), 2.25);
+    expect((Offset.zero & size).contains(focus), isTrue);
+    expect((focus - center).distance, lessThan((point - center).distance));
+    expect(tester.getCenter(viewer).dy, inInclusiveRange(56, 640));
+    final focusedMatrix = controller.value.clone();
+    now = now.add(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(controller.value, focusedMatrix); // Locate does not auto-follow.
+
+    final earlier = find.text('−1 hour');
+    await reach(earlier, -100);
+    await tester.tap(earlier);
+    await tester.pumpAndSettle();
+    await reach(find.text('Below your horizon'), 100);
+    expect(show, findsNothing);
+    expect(find.text('Sirius'), findsOneWidget);
+    await tester.tap(find.byTooltip('Open observing planner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan: Sirius'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await select('Polaris');
+    await reach(show, 100);
+    expect(find.text('Polaris'), findsOneWidget);
+    expect(controller.value.getMaxScaleOnAxis(), 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('chart filters faint stars and retains a selected target', (
     tester,
   ) async {

@@ -193,6 +193,33 @@ try {
   await locate(/^Highest:/);
 
   await tap(/^Close$/);
+  // Polaris stays above the default New Delhi horizon, unlike Sirius.
+  // Use it to exercise the actual locate action at any test clock time.
+  await tap(/^Search sky objects$/);
+  await locate(/^Name, Messier, NGC, IC or HIP$/);
+  await click({x:width/2,y:28});
+  await send('Input.insertText', {text:'Polaris'});
+  const polaris = await until(async () => {
+    const nodes = await evaluate(labels);
+    if (nodes.some(({label}) => /^Sun\nSolar system$/.test(label))) return;
+    return nodes.find(({label,y}) => /^Polaris\b/.test(label) && y > 56 && y < 160);
+  }, 'Polaris query filters the real catalog');
+  await click(polaris);
+  // Scroll along the edge, not on the chart, which handles zoom gestures.
+  let focusTarget;
+  for (let i = 0; i < 10; i++) {
+    const nodes = await evaluate(labels);
+    focusTarget = nodes.find(({label, y}) => label === 'Show on map' && y > 68 && y < height - 8);
+    if (focusTarget) break;
+    await send('Input.dispatchMouseEvent', {
+      type:'mouseWheel', x:width-2, y:Math.floor(height/2), deltaX:0, deltaY:180,
+    });
+    await sleep(180);
+  }
+  assert(focusTarget, 'Show on map is reachable for Polaris');
+  await click(focusTarget);
+  await locate(/^Map zoom 2.3 times$/);
+
   await locate(/^Set observer location$/);
   await tap(/^Set observer location$/);
   await locate(/^Observer location$/);
@@ -219,7 +246,7 @@ try {
   await evaluate(`localStorage.removeItem('celestify.sky.observer.v1')`);
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
-  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search, planner, observer save/reload/reset, and corrupt observer storage.`);
+  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search, planner, locate target, observer save/reload/reset, and corrupt observer storage.`);
 } finally {
   ws.close();
 }
