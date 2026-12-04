@@ -93,6 +93,27 @@ async function tap(re) {
   await click(await locate(re));
 }
 
+async function searchRow(name, horizon) {
+  // The combined accessibility node for a row contains its title and subtitle.
+  // Unlike the whole scroll area, it starts with the exact requested title.
+  return until(async () => (await evaluate(labels)).filter(({label, y}) =>
+    label.split('\n')[0] === name &&
+    horizon.test(label) &&
+    y > 56 && y < height
+  ).sort((a, b) => a.y - b.y)[0], `${name} search row with current horizon status`);
+}
+
+async function reachMapControl(label) {
+  return until(async () => {
+    const control = (await evaluate(labels)).find(({label: value, y}) =>
+      value === label && y >= 65 && y < height - 10);
+    if (control) return control;
+    await send('Input.dispatchMouseEvent', {
+      type:'mouseWheel', x:width-2, y:Math.floor(height/2), deltaX:0, deltaY:-180,
+    });
+  }, `reachable ${label} control`);
+}
+
 async function enableAccessibility() {
   await until(async () => evaluate(`(() => {
     const walk=(root)=>{
@@ -252,13 +273,7 @@ try {
   // tap target. Tap the toolbar input to focus, especially on mobile Chrome.
   await click({x:width/2,y:28});
   await send('Input.insertText', {text:'Sirius'});
-  const sirius = await until(async () => {
-    const nodes = await evaluate(labels);
-    if (nodes.some(({label}) => /^Sun\nSolar system$/.test(label))) return;
-    // The semantics container may duplicate its only list item's name.
-    // The actual first row is near the top, not at the list's center.
-    return nodes.find(({label,y}) => /^Sirius\b/.test(label) && y > 56 && y < 160);
-  }, 'Sirius query filters the real catalog');
+  const sirius = await searchRow('Sirius', /(?:Above|Below) geometric horizon · Live map · HIP 32349/);
   await click(sirius);
   await tap(/^Open observing planner$/);
   await locate(/^Plan: Sirius$/);
@@ -272,11 +287,7 @@ try {
   await locate(/^Name, Messier, NGC, IC or HIP$/);
   await click({x:width/2,y:28});
   await send('Input.insertText', {text:'Polaris'});
-  const polaris = await until(async () => {
-    const nodes = await evaluate(labels);
-    if (nodes.some(({label}) => /^Sun\nSolar system$/.test(label))) return;
-    return nodes.find(({label,y}) => /^Polaris\b/.test(label) && y > 56 && y < 160);
-  }, 'Polaris query filters the real catalog');
+  const polaris = await searchRow('Polaris', /Above geometric horizon · Live map · HIP 11767/);
   await click(polaris);
   // Scroll along the edge, not on the chart, which handles zoom gestures.
   let focusTarget;
@@ -305,6 +316,21 @@ try {
   await editNumber('151.21');
   await tap(/^Apply location$/);
   await locate(/-33\.870°, 151\.210°/);
+  // The paused preview and southern observer also apply inside search,
+  // with the network disabled after the local assets have loaded.
+  const network = {latency:0, downloadThroughput:-1, uploadThroughput:-1};
+  await send('Network.emulateNetworkConditions', {offline:true, ...network});
+  await click(await reachMapControl('+1 hour'));
+  await locate(/^Live now$/);
+  await tap(/^Search sky objects$/);
+  await locate(/^Name, Messier, NGC, IC or HIP$/);
+  await click({x:width/2,y:28});
+  await send('Input.insertText', {text:'Polaris'});
+  await searchRow('Polaris', /Below geometric horizon · Paused map · HIP 11767/);
+  await tap(/^Back$/);
+  await click(await reachMapControl('Live now'));
+  await locate(/^Pause$/);
+  await send('Network.emulateNetworkConditions', {offline:false, ...network});
   await reload();
   await locate(/-33\.870°, 151\.210°/);
   await tap(/^Set observer location$/);
@@ -324,7 +350,7 @@ try {
   }
   assert.deepEqual(exceptions, []);
   assert.deepEqual(external, []);
-  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search, planner, locate target, observer save/reload/reset, and corrupt observer storage.`);
+  console.log(`${width}×${height} browser smoke passed: offline catalogs, live/paused clock, button zoom, search horizon status, planner, locate target, observer save/reload/reset, and corrupt observer storage.`);
 } finally {
   ws.close();
 }

@@ -35,8 +35,11 @@ default. Open the location dialog to reset your coordinates. No GPS
 permission or network connection is needed for this setting. Android backup
 rules exclude the observer settings from Auto Backup and Android device
 transfer, so you can set them again on a new device. Search
-for an object to see its coordinates even when it is below the horizon. The
-map updates once a second using the device clock. The star and Solar System
+for an object to see its coordinates even when it is below the horizon.
+Search results label each target above or below the geometric horizon at
+the map’s live or paused time and chosen location. Daylight and local
+conditions can still prevent viewing. The map updates once a second
+using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.

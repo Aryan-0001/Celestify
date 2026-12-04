@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -42,6 +43,197 @@ void main() {
     await tester.tap(find.widgetWithText(ListTile, 'Polaris'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Open observing planner'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('search horizon status follows the live and paused map', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 12, 4, 15);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => now,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(
+            stars: '[[1,"Sirius","32349",101.287,-16.716,-1.46]]',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> searchFor(String name) async {
+      await tester.tap(find.byTooltip('Search sky objects'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), name);
+      await tester.pumpAndSettle();
+    }
+
+    final above = find.textContaining('Above geometric horizon · Live map');
+    final below = find.textContaining('Below geometric horizon · Live map');
+    final paused = find.textContaining('Below geometric horizon · Paused map');
+    await searchFor('Sirius');
+    expect(below, findsOneWidget);
+    now = DateTime.utc(2026, 12, 4, 16);
+    await tester.pump(const Duration(seconds: 1));
+    expect(below, findsNothing);
+    expect(above, findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('−1 hour'));
+    await tester.pumpAndSettle();
+    await searchFor('Sirius');
+    expect(paused, findsOneWidget);
+    now = DateTime.utc(2026, 12, 4, 17);
+    await tester.pump(const Duration(seconds: 1));
+    expect(paused, findsOneWidget);
+    await tester.tap(find.widgetWithText(ListTile, 'Sirius'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Open observing planner'));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan: Sirius'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('search updates when a saved observer loads', (tester) async {
+    final store = _DeferredObserverStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4),
+          observerStore: store,
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Polaris');
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Above geometric horizon · Live map · HIP 11767'),
+      findsOneWidget,
+    );
+
+    store.loaded.complete(ObserverLocation.tryDecode('[-90,0]'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Above geometric horizon · Live map · HIP 11767'),
+      findsNothing,
+    );
+    expect(
+      find.textContaining('Below geometric horizon · Live map · HIP 11767'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('exact matches still rank first at large text sizes', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 4),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(
+            deep: jsonEncode([
+              ['NGC2240', 'Another galaxy', 'NGC 2240', 10, 20, 9, 'Galaxy'],
+              [
+                'NGC224',
+                'Andromeda Galaxy',
+                'M31 · NGC 224 · Andromeda',
+                10,
+                40,
+                4,
+                'Galaxy',
+              ],
+            ]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'NGC 0224');
+    await tester.pumpAndSettle();
+    final exact = find.widgetWithText(ListTile, 'Andromeda Galaxy');
+    final partial = find.widgetWithText(ListTile, 'Another galaxy');
+    expect(exact, findsOneWidget);
+    expect(tester.widget(find.byType(ListTile).first), tester.widget(exact));
+    expect(
+      find.descendant(
+        of: exact,
+        matching: find.textContaining(
+          RegExp(r'^(Above|Below) geometric horizon'),
+        ),
+      ),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      partial,
+      80,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(partial, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('moving solar-system labels use the current ephemeris', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 12, 4, 10);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => now,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Moon');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Below geometric horizon · Live map · Solar system'),
+      findsOneWidget,
+    );
+    // At the same UTC hour three days later, the Moon has moved far enough
+    // to rise. Reusing the search-open RA/Dec would still put it below.
+    now = DateTime.utc(2026, 12, 7, 10);
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      find.text('Above geometric horizon · Live map · Solar system'),
+      findsOneWidget,
+    );
+    now = DateTime.utc(2051);
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      find.text('Position unavailable · Live map · Solar system'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -478,4 +670,11 @@ class _MemoryObserverStore implements ObserverLocationStore {
     if (fail) throw StateError('store unavailable');
     raw = location?.encode();
   }
+}
+
+class _DeferredObserverStore extends _MemoryObserverStore {
+  final loaded = Completer<ObserverLocation?>();
+
+  @override
+  Future<ObserverLocation?> load() => loaded.future;
 }

@@ -66,6 +66,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   double _magnitude = 5;
   int _catalogRequest = 0;
   int _searchRequest = 0;
+  _ObjectSearch? _activeSearch;
 
   void _resizeChart(double size) {
     final previous = _viewSize ??= size;
@@ -136,14 +137,27 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     _clock?.cancel();
     if (_previewBase != null) return;
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      setState(() => _now = _readClock());
+      _tick();
     });
+  }
+
+  void _tick() {
+    setState(() => _now = _readClock());
+    _refreshSearchSky();
+  }
+
+  _SearchSky _searchSky() =>
+      _SearchSky(SkyFrame(_mapTime, _lat, _lon), _previewBase != null);
+
+  void _refreshSearchSky() {
+    final search = _activeSearch;
+    if (search != null) search.sky.value = _searchSky();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_previewBase == null) setState(() => _now = _readClock());
+      if (_previewBase == null) _tick();
       _startClock();
     } else if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
@@ -158,6 +172,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       _offset = offset;
     });
     _clock?.cancel();
+    _refreshSearchSky();
   }
 
   void _resumeLive() {
@@ -167,6 +182,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       _now = _readClock();
     });
     _startClock();
+    _refreshSearchSky();
   }
 
   void _showObservingWindow(SkyObject target) {
@@ -290,6 +306,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
         _observerNotice = notice;
         _loadingObserver = false;
       });
+      _refreshSearchSky();
     }
 
     const fallback = 'Saved location unavailable. Using New Delhi.';
@@ -319,6 +336,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       _savingObserver = true;
       _observerNotice = null;
     });
+    _refreshSearchSky();
     try {
       await _observerStore.save(answer.location);
     } catch (_) {
@@ -335,7 +353,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
 
   Future<void> _search(List<SkyObject> objects) async {
     final request = ++_searchRequest;
-    final delegate = _ObjectSearch(objects);
+    final delegate = _ObjectSearch(objects, _searchSky());
+    _activeSearch = delegate;
     try {
       final selected = await showSearch<SkyObject?>(
         context: context,
@@ -348,6 +367,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       // showSearch returns when popped, before the route's exit animation
       // removes text-field and animation listeners from the delegate.
       await delegate.routeCompleted;
+      if (identical(_activeSearch, delegate)) _activeSearch = null;
       delegate.dispose();
       if (kIsWeb && request == _searchRequest) {
         // Object queries are not autofill data. Leaving the context open
@@ -856,11 +876,39 @@ class _ObserverDialogState extends State<_ObserverDialog> {
   }
 }
 
+// A single epoch for both catalog rows and moving solar-system targets.
+class _SearchSky {
+  _SearchSky(this.frame, this.paused);
+
+  final SkyFrame frame;
+  final bool paused;
+  late final _bodies = {for (final body in frame.solarSystem()) body.id: body};
+
+  String horizonLabel(SkyObject object) {
+    final current = object.isPlanetary ? _bodies[object.id] : object;
+    final status = current == null
+        ? 'Position unavailable'
+        : frame.position(current).alt >= 0
+        ? 'Above geometric horizon'
+        : 'Below geometric horizon';
+    return '$status · ${paused ? 'Paused map' : 'Live map'}';
+  }
+}
+
 class _ObjectSearch extends SearchDelegate<SkyObject?> {
-  _ObjectSearch(this.objects)
-    : super(searchFieldLabel: 'Name, Messier, NGC, IC or HIP');
+  _ObjectSearch(this.objects, _SearchSky initial)
+    : sky = ValueNotifier(initial),
+      super(searchFieldLabel: 'Name, Messier, NGC, IC or HIP');
   final List<SkyObject> objects;
+  final ValueNotifier<_SearchSky> sky;
   Future<Object?>? routeCompleted;
+
+  @override
+  void dispose() {
+    sky.dispose();
+    super.dispose();
+  }
+
   static final _identifier = RegExp(r'\b(messier|m|ngc|ic|hip)\s*0*(\d+)');
   static String _catalogKey(String text) =>
       text.trim().toLowerCase().replaceAllMapped(
@@ -923,6 +971,14 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
       itemCount: matching.length,
       itemBuilder: (_, i) {
         final object = matching[i];
+        final description = object.isPlanetary
+            ? 'Solar system'
+            : [
+                if (object.alias.isNotEmpty) object.alias,
+                if (object.deepSkyType != null) object.deepSkyType!,
+                if (object.magnitude.isFinite)
+                  'Magnitude ${object.magnitude.toStringAsFixed(2)}',
+              ].join(' · ');
         return ListTile(
           leading: Icon(
             object.isPlanetary
@@ -932,15 +988,14 @@ class _ObjectSearch extends SearchDelegate<SkyObject?> {
                 : Icons.star_outline,
           ),
           title: Text(object.name),
-          subtitle: Text(
-            object.isPlanetary
-                ? 'Solar system'
-                : [
-                    if (object.alias.isNotEmpty) object.alias,
-                    if (object.deepSkyType != null) object.deepSkyType!,
-                    if (object.magnitude.isFinite)
-                      'Magnitude ${object.magnitude.toStringAsFixed(2)}',
-                  ].join(' · '),
+          subtitle: ValueListenableBuilder(
+            valueListenable: sky,
+            builder: (_, epoch, _) => Text(
+              [
+                epoch.horizonLabel(object),
+                if (description.isNotEmpty) description,
+              ].join(' · '),
+            ),
           ),
           onTap: () => close(context, object),
         );

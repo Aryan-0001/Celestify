@@ -8,13 +8,17 @@ observer coordinates, personal photographs, or general device logs.
    separate Sky and Stacking tiles. If installing over an older test copy
    fails, don't uninstall it just to proceed if you want to retain its data.
 2. **Offline Sky:** Turn on airplane mode and ensure Wi-Fi is off. Open
-   Sky, search for Polaris using the default New Delhi coordinates, tap
-   **Show on map**, and open the 24-hour planner. Rotate while zoomed and
+   Sky and search for Polaris using the default New Delhi coordinates.
+   Expect **Above geometric horizon · Live map** in the result. Select it,
+   tap **Show on map**, and open the 24-hour planner. Rotate while zoomed and
    check that the same part of the sky stays in view. Pause, return to live
    time, and check that the clock advances after leaving and returning.
 3. **Saved observer:** Enter non-personal test coordinates such as
    `-33.87, 151.21`, apply, close the app and reopen it. Confirm Sky kept
-   them while still offline, then reset to New Delhi if desired.
+   them while still offline. Pause the map and search for Polaris again.
+   Expect **Below geometric horizon · Paused map**. Confirm the 24-hour
+   planner still opens and **Show on map** is absent. Resume live time and
+   reset to New Delhi if desired.
 4. **Native picker and export:** Use the Android file picker in Stacking to
    select the two matching synthetic PNGs described below, or matching
    JPEG/PNG sky frames you already have. Use **Average**, check that two
