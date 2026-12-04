@@ -95,6 +95,19 @@ battery use, or Android device performance.
 This is the standalone New Version project, not a drop-in replacement for
 the old APK. Web and Flutter tests alone are not Android release evidence.
 
+Start Android builds with `flutter pub get` (or
+`flutter pub get --offline --enforce-lockfile` with a populated cache).
+`dart pub get` alone does not generate Flutter's native plugin metadata.
+For an ARM64-only test APK, use
+`flutter build apk --debug --split-per-abi --target-platform android-arm64`.
+The result is `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`.
+Before handing over a test APK, run
+`bash qa/verify_android_test_apk.sh path/to/test.apk`
+with the Android SDK and JDK configured. It checks the APK signature and
+that every packaged architecture includes the Flutter engine and JNI library,
+and that the observer preferences and Android file picker plugins are registered.
+This is a packaging check, not a substitute for a phone test.
+
 - Test install and launch on a low/midrange Android phone and a current
   Android emulator or phone. Repeat offline, across pause/resume and rotation,
   and with large system text and TalkBack. Verify map input, pinch, and search.
