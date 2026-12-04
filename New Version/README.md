@@ -104,12 +104,15 @@ the old APK. Web and Flutter tests alone are not Android release evidence.
   peak stacking memory and verify recovery from interruptions.
 - Confirm the application ID and release version before distributing. The
   prototype uses a separate application ID and a Flutter placeholder icon.
-  Use a genuine upload key and build a signed Android App Bundle; do not
-  submit the current debug-signed release configuration.
+  Release output is unsigned by default; it is not Play-uploadable. Configure
+  a genuine upload key locally before building a signed Android App Bundle.
+  Keep the key and credentials out of the repository. Use the debug APK for
+  device checks until release signing is configured.
 - Verify target API and 16 KB page-size compatibility in the actual bundle,
   add accurate store disclosures and assets, and pass internal testing before
   promoting to production. No Play Store upload is part of this project.
 
 References: [Flutter Android release instructions](https://docs.flutter.dev/deployment/android),
 [Google Play target SDK](https://developer.android.com/google/play/requirements/target-sdk),
-and [Android 16 KB compatibility](https://developer.android.com/guide/practices/page-sizes).
+[Android 16 KB compatibility](https://developer.android.com/guide/practices/page-sizes),
+and [Google Play technical quality requirements](https://support.google.com/googleplay/android-developer/answer/17492799).
