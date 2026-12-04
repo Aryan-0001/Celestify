@@ -4,21 +4,28 @@ enum CrossingKind { rise, set }
 
 typedef HorizonCrossing = ({DateTime time, CrossingKind kind});
 typedef AltitudeSample = ({DateTime time, double altitude});
+typedef DarkObservingPeriod = ({DateTime start, DateTime end});
 
 class ObservingWindow {
-  const ObservingWindow(this.peak, this.crossings);
+  const ObservingWindow(this.peak, this.crossings, {this.darkPeriods});
   final AltitudeSample peak;
   final List<HorizonCrossing> crossings;
+
+  /// Above the geometric horizon while the Sun is below −18°. Null means
+  /// the model cannot determine darkness for the whole 24-hour window.
+  final List<DarkObservingPeriod>? darkPeriods;
 }
 
 /// Find geometric horizon crossings and the highest point in the next
-/// 24 hours. Moving bodies are recomputed for every sample.
+/// 24 hours, plus the subset that overlaps astronomical darkness. Moving
+/// bodies are recomputed for every sample.
 ObservingWindow? observingWindow(
   SkyObject target,
   DateTime start,
   double latitude,
   double longitude,
 ) {
+  start = start.toUtc();
   double altitude(DateTime instant) {
     final frame = SkyFrame(instant, latitude, longitude);
     if (!target.isPlanetary) return frame.position(target).alt;
@@ -28,7 +35,44 @@ ObservingWindow? observingWindow(
     return double.nan;
   }
 
-  return scanAltitudeWindow(start, altitude);
+  final geometric = scanAltitudeWindow(start, altitude);
+  if (geometric == null) return null;
+
+  double darkness(DateTime instant) {
+    final frame = SkyFrame(instant, latitude, longitude);
+    final sun = frame.sun();
+    if (sun == null) return double.nan;
+    return astronomicalDarkSunAltitude - frame.position(sun).alt;
+  }
+
+  final daylightBoundary = scanAltitudeWindow(start, darkness);
+  if (daylightBoundary == null) return geometric;
+
+  // Both scans refine crossings independently, including short grazing
+  // intervals. Combine boundaries before deciding if each interval is dark.
+  final cuts = {
+    start,
+    ...geometric.crossings.map((event) => event.time),
+    ...daylightBoundary.crossings.map((event) => event.time),
+    start.add(const Duration(hours: 24)),
+  }.toList()..sort();
+  final darkPeriods = <DarkObservingPeriod>[];
+  for (var i = 0; i + 1 < cuts.length; i++) {
+    final a = cuts[i], b = cuts[i + 1];
+    final mid = a.add(b.difference(a) ~/ 2);
+    if (altitude(mid) <= 0 || darkness(mid) <= 0) continue;
+    if (darkPeriods.isNotEmpty && darkPeriods.last.end == a) {
+      final previous = darkPeriods.removeLast();
+      darkPeriods.add((start: previous.start, end: b));
+    } else {
+      darkPeriods.add((start: a, end: b));
+    }
+  }
+  return ObservingWindow(
+    geometric.peak,
+    geometric.crossings,
+    darkPeriods: List.unmodifiable(darkPeriods),
+  );
 }
 
 /// Ten-minute samples, with local extrema refined before crossing detection

@@ -263,6 +263,7 @@ try {
   await tap(/^Open observing planner$/);
   await locate(/^Plan: Sirius$/);
   await locate(/^Highest:/);
+  if (height >= 640) await locate(/^Above the horizon after dark$/);
 
   await tap(/^Close$/);
   // Polaris stays above the default New Delhi horizon, unlike Sirius.

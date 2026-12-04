@@ -27,11 +27,15 @@ enum SkyLight {
   night,
 }
 
+const astronomicalDarkSunAltitude = -18.0;
+
 SkyLight skyLight(double sunAltitude) {
   if (sunAltitude >= 0) return SkyLight.daylight;
   if (sunAltitude >= -6) return SkyLight.civilTwilight;
   if (sunAltitude >= -12) return SkyLight.nauticalTwilight;
-  if (sunAltitude >= -18) return SkyLight.astronomicalTwilight;
+  if (sunAltitude >= astronomicalDarkSunAltitude) {
+    return SkyLight.astronomicalTwilight;
+  }
   return SkyLight.night;
 }
 
@@ -202,20 +206,26 @@ class SkyFrame {
     return p.alt >= 0 ? p : null;
   }
 
+  bool get _hasSolarSystem => instant.year >= 1800 && instant.year <= 2050;
+
+  SkyObject _sunFromEarth((double, double, double) earth) => SkyObject(
+    'sun',
+    'Sun',
+    '',
+    _vectorToEq(-earth.$1, -earth.$2, -earth.$3),
+    -26,
+    isPlanetary: true,
+  );
+
+  /// The same approximate Sun as [solarSystem] without calculating planets.
+  SkyObject? sun() => _hasSolarSystem
+      ? _sunFromEarth(_orbits['Earth']!.vector(centuries))
+      : null;
+
   List<SkyObject> solarSystem() {
-    if (instant.year < 1800 || instant.year > 2050) return [];
+    if (!_hasSolarSystem) return [];
     final earth = _orbits['Earth']!.vector(centuries);
-    final list = <SkyObject>[
-      SkyObject(
-        'sun',
-        'Sun',
-        '',
-        _vectorToEq(-earth.$1, -earth.$2, -earth.$3),
-        -26,
-        isPlanetary: true,
-      ),
-      _moon(julianDay(instant)),
-    ];
+    final list = <SkyObject>[_sunFromEarth(earth), _moon(julianDay(instant))];
     for (final entry in _orbits.entries) {
       if (entry.key == 'Earth') continue;
       final p = entry.value.vector(centuries);

@@ -172,6 +172,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   void _showObservingWindow(SkyObject target) {
     final start = _mapTime;
     final window = observingWindow(target, start, _lat, _lon);
+    final darkPeriods = window?.darkPeriods;
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -199,6 +200,24 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                     '${crossing.kind == CrossingKind.rise ? 'Rises' : 'Sets'}: '
                     '${_utcMinute(crossing.time)}',
                   ),
+                const SizedBox(height: 12),
+                const Text('Above the horizon after dark'),
+                if (darkPeriods == null)
+                  const Text('Astronomical darkness is unavailable.')
+                else if (darkPeriods.isEmpty)
+                  const Text('No overlap with astronomical darkness.')
+                else
+                  for (final period in darkPeriods)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '${_utcMinute(period.start)} to ${_utcMinute(period.end)}',
+                      ),
+                    ),
+                const Text(
+                  'Astronomical darkness uses the Sun below −18°. Moonlight, '
+                  'light pollution, terrain and weather are not modeled.',
+                ),
               ],
               const SizedBox(height: 12),
               const Text(

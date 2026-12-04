@@ -49,8 +49,12 @@ Pause the chart or scrub in 15-minute steps up to 24 hours either side of
 the paused time; Live now
 returns to the real clock. The sky background shows the current twilight
 phase. Select an object and open the 24-hour planner for its approximate
-rise, set and highest altitude. Times are UTC even if you enter a location
-far from the device's timezone. See the bundled catalog attribution.
+rise, set and highest altitude. It also lists when that object is above
+the geometric horizon during
+[astronomical darkness](https://aa.usno.navy.mil/faq/RST_defs).
+This does not account for moonlight or light pollution. Times are UTC even
+if you enter a location far from the device's timezone. See the bundled
+catalog attribution.
 
 This is an observing aid, not a telescope pointing solution or an exhaustive
 catalog. The coordinates are approximate; atmospheric refraction, terrain,
