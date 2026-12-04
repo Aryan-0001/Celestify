@@ -1,12 +1,12 @@
 // Node 22+ and a local Chrome with a debugging port. Serve build/web on
 // 127.0.0.1:8080 and launch Chrome with --remote-debugging-port=9222.
-// Usage: node qa/web_smoke.mjs [http://127.0.0.1:8080]
+// Usage: node qa/web_smoke.mjs [http://127.0.0.1:8080] [widthxheight]
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const app = process.argv[2] ?? 'http://127.0.0.1:8080';
 const [width, height] = (process.argv[3] ?? '360x640').split('x').map(Number);
-assert(width >= 320 && height >= 480, 'Pass widthxheight, at least 320x480.');
+assert(width >= 320 && height >= 320, 'Pass widthxheight, each at least 320.');
 assert(['127.0.0.1', 'localhost'].includes(new URL(app).hostname));
 const tab = (await (await fetch('http://127.0.0.1:9222/json/list')).json())
   .find((t) => t.type === 'page');
@@ -132,20 +132,33 @@ async function editNumber(value) {
   await send('Input.insertText', {text:value});
 }
 
+async function viewport(w, h) {
+  const mobile = Math.min(w, h) < 600;
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile,
+  });
+  await until(async () => evaluate(`innerWidth === ${w} && innerHeight === ${h}`),
+    `viewport ${w}x${h}`);
+}
+
 try {
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Network.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width, height, deviceScaleFactor: width < 600 ? 2 : 1, mobile: width < 600,
-  });
   await send('Page.navigate', { url: app });
+  await viewport(width, height);
   await enableAccessibility();
   await tap(homeSky);
   await locate(/8920 stars, 12099 deep-sky objects/);
   await locate(/^Map zoom 1 times$/);
   await tap(/^Zoom in$/);
   await locate(/^Map zoom 1.5 times$/);
+  if (Math.min(width, height) < 600) {
+    await viewport(height, width);
+    await locate(/^Map zoom 1.5 times$/);
+    await viewport(width, height);
+    await locate(/^Map zoom 1.5 times$/);
+  }
   await tap(/^Zoom out$/);
   await locate(/^Map zoom 1 times$/);
   await tap(/^Zoom in$/);

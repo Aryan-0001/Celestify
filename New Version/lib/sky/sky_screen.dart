@@ -31,6 +31,8 @@ class SkyScreen extends StatefulWidget {
 
 class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   final _view = TransformationController();
+  double? _viewSize;
+  double? _pendingViewSize;
   late DateTime _now;
   DateTime? _previewBase;
   Duration _offset = Duration.zero;
@@ -59,6 +61,38 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   String? _observerNotice;
   double _magnitude = 5;
   int _catalogRequest = 0;
+
+  void _resizeChart(double size) {
+    final previous = _viewSize ??= size;
+    if (_pendingViewSize == size ||
+        (_pendingViewSize == null && previous == size)) {
+      return;
+    }
+    _pendingViewSize = size;
+    // LayoutBuilder runs while widgets are building. Notify the toolbar and
+    // viewer only after layout, using the latest requested size.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pendingViewSize != size) return;
+      _pendingViewSize = null;
+      final before = _viewSize!;
+      _viewSize = size;
+      final matrix = _view.value;
+      if (before == size || matrix.isIdentity()) return;
+      if (before <= 0 || size <= 0) {
+        _view.value = Matrix4.identity();
+        return;
+      }
+      final ratio = size / before;
+      final boundary = size * (1 - matrix.getMaxScaleOnAxis());
+      final translation = matrix.getTranslation();
+      _view.value = matrix.clone()
+        ..setTranslationRaw(
+          (translation.x * ratio).clamp(boundary, 0),
+          (translation.y * ratio).clamp(boundary, 0),
+          0,
+        );
+    });
+  }
 
   @override
   void initState() {
@@ -331,6 +365,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
               math.min(constraints.maxWidth, 620.0),
               math.max(240.0, constraints.maxHeight * .72),
             );
+            _resizeChart(chartSize);
             return ListView(
               children: [
                 Padding(
@@ -431,6 +466,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(14),
                       child: InteractiveViewer(
+                        // Cancel any old-size gesture inertia on rotation.
+                        key: ValueKey(chartSize),
                         transformationController: _view,
                         minScale: _minMapZoom,
                         maxScale: _maxMapZoom,
@@ -697,37 +734,37 @@ class _ObserverDialogState extends State<_ObserverDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
       title: const Text('Observer location'),
       content: Form(
         key: _form,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Latitude: north positive. Longitude: east positive. '
-                'Celestify uses these coordinates offline.',
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Latitude: north positive. Longitude: east positive. '
+              'Celestify uses these coordinates offline.',
+            ),
+            TextFormField(
+              controller: _lat,
+              decoration: const InputDecoration(labelText: 'Latitude'),
+              keyboardType: const TextInputType.numberWithOptions(
+                signed: true,
+                decimal: true,
               ),
-              TextFormField(
-                controller: _lat,
-                decoration: const InputDecoration(labelText: 'Latitude'),
-                keyboardType: const TextInputType.numberWithOptions(
-                  signed: true,
-                  decimal: true,
-                ),
-                validator: (value) => _coordinate(value, 90),
+              validator: (value) => _coordinate(value, 90),
+            ),
+            TextFormField(
+              controller: _lon,
+              decoration: const InputDecoration(labelText: 'Longitude'),
+              keyboardType: const TextInputType.numberWithOptions(
+                signed: true,
+                decimal: true,
               ),
-              TextFormField(
-                controller: _lon,
-                decoration: const InputDecoration(labelText: 'Longitude'),
-                keyboardType: const TextInputType.numberWithOptions(
-                  signed: true,
-                  decimal: true,
-                ),
-                validator: (value) => _coordinate(value, 180),
-              ),
-            ],
-          ),
+              validator: (value) => _coordinate(value, 180),
+            ),
+          ],
         ),
       ),
       actions: [
