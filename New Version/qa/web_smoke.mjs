@@ -283,6 +283,35 @@ async function stackFixtureFiles(folder) {
   }
 }
 
+async function verifyFullSphereDrag() {
+  const chart = await locate(/^Full sky map\./);
+  async function drag(dx, dy) {
+    const steps = 10;
+    const point = (i) => ({x: chart.x + dx * i / steps, y: chart.y + dy * i / steps});
+    await send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[point(0)]});
+    for (let i = 1; i <= steps; i++) {
+      await send('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[point(i)]});
+    }
+    await send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+  }
+  await locate(/View altitude: 45°/);
+  await drag(0, -120);
+  await drag(0, -120);
+  const below = (await locate(/View altitude: -[0-9]+°/)).label.match(/View altitude: (-?[0-9]+)°/)[1];
+  await drag(85, 40);
+  await until(async () => (await evaluate(labels)).find(
+    (item) => {
+      const angle = item.label.match(/View altitude: (-?[0-9]+)°/);
+      return angle && angle[1] !== below;
+    },
+  ), 'diagonal drag changes the spherical view');
+  const after = await locate(/^Full sky map\./);
+  assert.equal(after.y, chart.y, 'map gesture must not scroll the page');
+  await tap(/^Reset map zoom$/);
+  await locate(/View altitude: 45°/);
+  console.log('Full sphere: real touch drags at 1× went below the horizon, then diagonally without scrolling.');
+}
+
 async function main() {
   await send('Page.enable');
   await send('Runtime.enable');
@@ -297,6 +326,9 @@ async function main() {
     assert.deepEqual(exceptions, []);
     assert.deepEqual(external, []);
     return;
+  }
+  if (process.env.CELESTIFY_FULL_SPHERE === '1' && width >= 380 && height >= 650) {
+    await verifyFullSphereDrag();
   }
   await locate(/^Map zoom 1 times$/);
   await tap(/^Zoom in$/);

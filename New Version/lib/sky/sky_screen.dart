@@ -5,19 +5,20 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'device_sky.dart';
 import 'nearby_sky_objects.dart';
 import 'observer_location.dart';
 import 'observing_window.dart';
+import 'sky_camera.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
+import 'sky_map_gestures.dart';
 import 'sky_search_index.dart';
 import 'tonight.dart';
 import 'tonight_dialog.dart';
 
-const _minMapZoom = 1.0;
-const _maxMapZoom = 8.0;
 const _mapZoomStep = 1.5;
 const _targetMapZoom = 2.25;
 
@@ -44,13 +45,16 @@ class SkyScreen extends StatefulWidget {
   State<SkyScreen> createState() => _SkyScreenState();
 }
 
-class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
-  final _view = TransformationController();
+class _SkyScreenState extends State<SkyScreen>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  final _view = ValueNotifier(SkyCamera.home);
   final _pageScroll = ScrollController();
   final _chartKey = GlobalKey();
   final _labelLayout = SkyLabelLayout();
-  double? _viewSize;
-  double? _pendingViewSize;
+  late final Ticker _aimTicker = createTicker(_animateAim);
+  Duration _lastAimFrame = Duration.zero;
+  SkyDirection? _aimTarget;
+  SkyDirection? _aimScreenUp;
   late DateTime _now;
   DateTime? _previewBase;
   Duration _offset = Duration.zero;
@@ -79,7 +83,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   bool _savingObserver = false;
   String? _observerNotice;
   StreamSubscription<SkyAim>? _aimStream;
-  Matrix4? _manualView;
+  SkyCamera? _manualView;
   SkyAim? _aimReading;
   String? _aimNotice;
   Timer? _aimDeadline;
@@ -87,6 +91,9 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
 
   void _stopAim({String? notice}) {
     _aimDeadline?.cancel();
+    _aimTicker.stop();
+    _aimTarget = null;
+    _aimScreenUp = null;
     unawaited(_aimStream?.cancel());
     _aimStream = null;
     final manual = _manualView;
@@ -98,22 +105,41 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     });
   }
 
-  void _centerAim(SkyAim reading, double size) {
-    if (reading.altitude < 0 || size <= 0) return;
-    final target = _plot(
-      Horizon(reading.azimuth, reading.altitude),
-      Size.square(size),
-    );
-    const zoom = 3.0;
-    final x = size / 2 - zoom * target.dx;
-    final y = size / 2 - zoom * target.dy;
-    final prior = _view.value.getTranslation();
-    if (_view.value.getMaxScaleOnAxis() == zoom &&
-        (Offset(prior.x, prior.y) - Offset(x, y)).distance < 1.5) {
+  void _animateAim(Duration elapsed) {
+    final target = _aimTarget;
+    if (target == null) return;
+    final delta = (elapsed - _lastAimFrame).inMicroseconds.clamp(0, 50000);
+    _lastAimFrame = elapsed;
+    final camera = _view.value;
+    final screenUp = _aimScreenUp;
+    if (camera.forward.dot(target) > .9999998 &&
+        (screenUp == null || camera.up.dot(screenUp) > .9999998)) {
+      final exact = camera.look(target);
+      _view.value = screenUp == null ? exact : exact.alignScreenUp(screenUp, 1);
+      _aimTicker.stop();
       return;
     }
-    _view.value = Matrix4.diagonal3Values(zoom, zoom, 1)
-      ..setTranslationRaw(x, y, 0);
+    final blend = 1 - math.exp(-delta / 65000);
+    final next = camera.easeToward(target, blend);
+    _view.value = screenUp == null ? next : next.alignScreenUp(screenUp, blend);
+  }
+
+  void _centerAim(SkyAim reading) {
+    final destination = SkyDirection.fromHorizon(
+      Horizon(reading.azimuth, reading.altitude),
+    );
+    _aimScreenUp = reading.screenUp;
+    if (_aimReading == null) {
+      final next = _view.value.look(destination);
+      _view.value = reading.screenUp == null
+          ? next
+          : next.alignScreenUp(reading.screenUp!, 1);
+    }
+    _aimTarget = destination;
+    if (!_aimTicker.isActive) {
+      _lastAimFrame = Duration.zero;
+      _aimTicker.start();
+    }
   }
 
   void _toggleAim() {
@@ -122,7 +148,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       return;
     }
     setState(() {
-      _manualView = _view.value.clone();
+      _manualView = _view.value;
       _aimNotice = 'Waiting for the phone compass…';
     });
     _aimDeadline = Timer(const Duration(seconds: 6), () {
@@ -138,15 +164,10 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
             _aimDeadline?.cancel();
             final notice = !reading.reliable
                 ? 'Compass accuracy is low. Move away from metal and calibrate your phone.'
-                : reading.altitude < 0
-                ? 'Point the back of your phone above the horizon.'
-                : 'Follow phone · approximate pointing';
-            final wasAbove = (_aimReading?.altitude ?? -1) >= 0;
+                : 'Following phone · approximate pointing';
+            _centerAim(reading);
             _aimReading = reading;
-            if (_aimNotice != notice || wasAbove != (reading.altitude >= 0)) {
-              setState(() => _aimNotice = notice);
-            }
-            if (_viewSize case final size?) _centerAim(reading, size);
+            if (_aimNotice != notice) setState(() => _aimNotice = notice);
           },
           onError: (Object _) {
             if (mounted && _aiming) {
@@ -164,52 +185,12 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   int _searchRequest = 0;
   _ObjectSearch? _activeSearch;
 
-  void _resizeChart(double size) {
-    final previous = _viewSize ??= size;
-    if (_pendingViewSize == size ||
-        (_pendingViewSize == null && previous == size)) {
-      return;
-    }
-    _pendingViewSize = size;
-    // LayoutBuilder runs while widgets are building. Notify the toolbar and
-    // viewer only after layout, using the latest requested size.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _pendingViewSize != size) return;
-      _pendingViewSize = null;
-      final before = _viewSize!;
-      _viewSize = size;
-      if (_aiming) {
-        // A pre-compass pan belongs to the previous chart size.
-        _manualView = Matrix4.identity();
-        if (_aimReading case final reading?) _centerAim(reading, size);
-        return;
-      }
-      final matrix = _view.value;
-      if (before == size || matrix.isIdentity()) return;
-      if (before <= 0 || size <= 0) {
-        _view.value = Matrix4.identity();
-        return;
-      }
-      final ratio = size / before;
-      final boundary = size * (1 - matrix.getMaxScaleOnAxis());
-      final translation = matrix.getTranslation();
-      _view.value = matrix.clone()
-        ..setTranslationRaw(
-          (translation.x * ratio).clamp(boundary, 0),
-          (translation.y * ratio).clamp(boundary, 0),
-          0,
-        );
-    });
-  }
-
-  Future<void> _showOnMap(Horizon position, double chartSize) async {
+  Future<void> _showOnMap(Horizon position) async {
     if (_aiming) _stopAim();
-    final zoom = math.max(_targetMapZoom, _view.value.getMaxScaleOnAxis());
-    _view.value = _centerChart(
-      _plot(position, Size.square(chartSize)),
-      chartSize,
-      zoom,
-    );
+    final camera = _view.value;
+    _view.value = camera
+        .look(SkyDirection.fromHorizon(position))
+        .withZoom(math.max(_targetMapZoom, camera.zoom));
     // The chart can be outside ListView's cache on a short screen.
     if (_chartKey.currentContext == null && _pageScroll.hasClients) {
       _pageScroll.jumpTo(0);
@@ -314,9 +295,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
               .where((body) => body.id == selected.object.id)
               .firstOrNull
         : selected.object;
-    final size = _viewSize;
-    if (object != null && size != null) {
-      await _showOnMap(frame.position(object), size);
+    if (object != null) {
+      await _showOnMap(frame.position(object));
     }
   }
 
@@ -395,6 +375,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     _observerDeadline?.cancel();
     _aimDeadline?.cancel();
     unawaited(_aimStream?.cancel());
+    _aimTicker.dispose();
     _view.dispose();
     _pageScroll.dispose();
     super.dispose();
@@ -510,7 +491,17 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       );
       if (!mounted || selected == null) return;
       setState(() => _selection = selected.id);
-      _view.value = Matrix4.identity();
+      if (_aiming) _stopAim();
+      final frame = _searchSky().frame;
+      final target = selected.isPlanetary
+          ? frame
+                .solarSystem()
+                .where((body) => body.id == selected.id)
+                .firstOrNull
+          : selected;
+      if (target != null) {
+        _view.value = _view.value.look(frame.direction(target));
+      }
     } finally {
       // showSearch returns when popped, before the route's exit animation
       // removes text-field and animation listeners from the delegate.
@@ -601,7 +592,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           (!_showDeepSky || selected.magnitude > 9))
         selected,
     ];
-    final visible = <(SkyObject, Horizon)>[];
+    final directions = <(SkyObject, SkyDirection)>[];
     for (final object in plotObjects) {
       if (!object.isPlanetary &&
           !object.isDeepSky &&
@@ -609,8 +600,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
           object.id != _selection) {
         continue;
       }
-      final p = frame.visiblePosition(object);
-      if (p != null) visible.add((object, p));
+      directions.add((object, frame.direction(object)));
     }
     final sunPosition = bodies.isEmpty ? null : frame.position(bodies.first);
     final light = sunPosition == null ? null : skyLight(sunPosition.alt);
@@ -656,10 +646,10 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final chartSize = math.min(
-              math.min(constraints.maxWidth, 620.0),
+              math.min(math.max(1.0, constraints.maxWidth - 24), 620.0),
               math.max(240.0, constraints.maxHeight * .72),
             );
-            _resizeChart(chartSize);
+            final canvasSize = Size.square(chartSize);
             return ListView(
               controller: _pageScroll,
               children: [
@@ -764,8 +754,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       child: Text('$_loadError Tap to retry.'),
                     ),
                   ),
-                if (!_aiming)
-                  _SkyZoomToolbar(controller: _view, chartSize: chartSize),
+                if (!_aiming) _SkyZoomToolbar(controller: _view),
                 if (_aimNotice case final notice?)
                   Padding(
                     padding: const EdgeInsets.all(8),
@@ -780,62 +769,88 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          InteractiveViewer(
-                            panEnabled: !_aiming,
-                            scaleEnabled: !_aiming,
-                            // Cancel any old-size gesture inertia on rotation.
-                            key: ValueKey(chartSize),
-                            transformationController: _view,
-                            minScale: _minMapZoom,
-                            maxScale: _maxMapZoom,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTapUp: (d) {
-                                // InteractiveViewer transforms hit-test coordinates
-                                // into child space. Keep the hit target screen-sized.
-                                final labelId = _labelLayout.hit(
-                                  d.localPosition,
+                          SkyMapGestures(
+                            camera: _view,
+                            size: canvasSize,
+                            manual: !_aiming,
+                            onTap: (localPosition) {
+                              final labelId = _labelLayout.hit(localPosition);
+                              if (labelId != null &&
+                                  directions.any(
+                                    (entry) => entry.$1.id == labelId,
+                                  )) {
+                                setState(() => _selection = labelId);
+                                return;
+                              }
+                              SkyObject? nearest;
+                              var best = 17.0 * 17.0;
+                              final camera = _view.value;
+                              for (final (object, direction) in directions) {
+                                final pixel = camera.project(
+                                  direction,
+                                  canvasSize,
                                 );
-                                if (labelId != null &&
-                                    visible.any(
-                                      (entry) => entry.$1.id == labelId,
-                                    )) {
-                                  setState(() => _selection = labelId);
-                                  return;
+                                if (pixel == null) continue;
+                                final delta =
+                                    (pixel - localPosition).distanceSquared;
+                                if (delta < best) {
+                                  best = delta;
+                                  nearest = object;
                                 }
-                                SkyObject? nearest;
-                                var best = 21 / _view.value.getMaxScaleOnAxis();
-                                for (final point in visible) {
-                                  final delta =
-                                      (_plot(point.$2, Size.square(chartSize)) -
-                                              d.localPosition)
-                                          .distance;
-                                  if (delta < best) {
-                                    best = delta;
-                                    nearest = point.$1;
-                                  }
-                                }
-                                final picked = nearest;
-                                if (picked != null) {
-                                  setState(() => _selection = picked.id);
-                                }
-                              },
+                              }
+                              if (nearest != null)
+                                setState(() => _selection = nearest!.id);
+                            },
+                            child: RepaintBoundary(
                               child: CustomPaint(
+                                key: const ValueKey('sky-map-canvas'),
                                 painter: _SkyChart(
-                                  points: visible,
+                                  points: directions,
+                                  camera: _view,
                                   labelLayout: _labelLayout,
                                   selectedId: _selection,
                                   light: light,
                                 ),
-                                child: Semantics(
-                                  label:
-                                      'Horizon map. North is up. Use search to select an object by name.',
-                                  child: const SizedBox.expand(),
-                                ),
+                                child: const SizedBox.expand(),
                               ),
                             ),
                           ),
-                          if (_aiming && (_aimReading?.altitude ?? -1) >= 0)
+                          Positioned(
+                            bottom: 6,
+                            left: 7,
+                            child: IgnorePointer(
+                              child: ValueListenableBuilder(
+                                valueListenable: _view,
+                                builder: (_, camera, _) {
+                                  final altitude =
+                                      (math.asin(
+                                                camera.forward.z.clamp(-1, 1),
+                                              ) *
+                                              180 /
+                                              math.pi)
+                                          .round();
+                                  final label = 'View altitude: $altitude°';
+                                  return DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xdd15162a),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 3,
+                                      ),
+                                      child: Text(
+                                        label,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                          if (_aiming && _aimReading != null)
                             const IgnorePointer(
                               child: Center(child: Icon(Icons.add, size: 32)),
                             ),
@@ -850,7 +865,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                     child: Text(
                       light == SkyLight.daylight
                           ? 'Daylight · Stars plotted by position, not visibility'
-                          : '${_lightLabel(light)} · ${visible.length} objects above the geometric horizon',
+                          : '${_lightLabel(light)} · Full sky, including below the geometric horizon',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -864,52 +879,23 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       equatorial: frame.equatorial(selected),
                       onClear: () => setState(() => _selection = null),
                       onPlan: () => _showObservingWindow(selected),
-                      nearbyAction: selectedPosition.alt < 0
-                          ? null
-                          : Builder(
-                              builder: (_) {
-                                final nearby = findNearbySkyObjects(
-                                  selected: selected,
-                                  position: selectedPosition,
-                                  plotted: visible,
-                                  radius: _radius(Size.square(chartSize)),
-                                );
-                                if (nearby.isEmpty) {
-                                  return const SizedBox.shrink();
-                                }
-                                return ValueListenableBuilder(
-                                  valueListenable: _view,
-                                  builder: (_, matrix, _) {
-                                    final choices = overlappingSkyObjectsAtZoom(
-                                      nearby,
-                                      matrix.getMaxScaleOnAxis(),
-                                    );
-                                    return choices.isEmpty
-                                        ? const SizedBox.shrink()
-                                        : TextButton.icon(
-                                            onPressed: () => _showNearbyObjects(
-                                              selected,
-                                              choices,
-                                            ),
-                                            icon: const Icon(
-                                              Icons.layers_outlined,
-                                            ),
-                                            label: const Text('Nearby objects'),
-                                          );
-                                  },
-                                );
-                              },
-                            ),
-                      onShowOnMap: selectedPosition.alt >= 0
-                          ? () => _showOnMap(selectedPosition, chartSize)
-                          : null,
+                      nearbyAction: _NearbyAction(
+                        view: _view,
+                        size: canvasSize,
+                        selected: selected,
+                        direction: frame.direction(selected),
+                        points: directions,
+                        onOpen: (choices) =>
+                            _showNearbyObjects(selected, choices),
+                      ),
+                      onShowOnMap: () => _showOnMap(selectedPosition),
                     ),
                   )
                 else
                   const Padding(
                     padding: EdgeInsets.all(10),
                     child: Text(
-                      'Tap an object or use Search for its live coordinates.',
+                      'Drag to explore. Tap an object or use Search for its coordinates.',
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -993,32 +979,71 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   }
 }
 
-class _SkyZoomToolbar extends StatelessWidget {
-  const _SkyZoomToolbar({required this.controller, required this.chartSize});
-
-  final TransformationController controller;
-  final double chartSize;
-
-  void _zoom(double factor) {
-    final current = controller.value.getMaxScaleOnAxis();
-    final target = (current * factor).clamp(_minMapZoom, _maxMapZoom);
-    if (target == _minMapZoom) {
-      controller.value = Matrix4.identity();
-      return;
-    }
-    final center = Offset(chartSize / 2, chartSize / 2);
-    final anchor = controller.toScene(center);
-    // Keep the point at the viewport center in place unless doing so
-    // would leave a blank margin past the edge of the chart.
-    controller.value = _centerChart(anchor, chartSize, target);
-  }
+class _NearbyAction extends StatelessWidget {
+  const _NearbyAction({
+    required this.view,
+    required this.size,
+    required this.selected,
+    required this.direction,
+    required this.points,
+    required this.onOpen,
+  });
+  final ValueNotifier<SkyCamera> view;
+  final Size size;
+  final SkyObject selected;
+  final SkyDirection direction;
+  final List<(SkyObject, SkyDirection)> points;
+  final ValueChanged<Iterable<SkyObject>> onOpen;
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<Matrix4>(
+    // Narrow the list at the frame update, not during each gesture.
+    final nearby = points
+        .where(
+          (item) => item.$1.id != selected.id && item.$2.dot(direction) > .998,
+        )
+        .toList(growable: false);
+    if (nearby.isEmpty) return const SizedBox.shrink();
+    return ValueListenableBuilder(
+      valueListenable: view,
+      builder: (_, camera, _) {
+        final origin = camera.project(direction, size);
+        if (origin == null || !(Offset.zero & size).contains(origin)) {
+          return const SizedBox.shrink();
+        }
+        final candidates = <(SkyObject, double)>[];
+        for (final (object, other) in nearby) {
+          final pixel = camera.project(other, size);
+          if (pixel == null || !(Offset.zero & size).contains(pixel)) continue;
+          final distance = (pixel - origin).distanceSquared;
+          if (distance <= 9) candidates.add((object, distance));
+        }
+        if (candidates.isEmpty) return const SizedBox.shrink();
+        candidates.sort((a, b) {
+          final compare = a.$2.compareTo(b.$2);
+          return compare == 0 ? a.$1.id.compareTo(b.$1.id) : compare;
+        });
+        return TextButton.icon(
+          onPressed: () =>
+              onOpen(candidates.take(nearbySkyLimit + 1).map((x) => x.$1)),
+          icon: const Icon(Icons.layers_outlined),
+          label: const Text('Nearby objects'),
+        );
+      },
+    );
+  }
+}
+
+class _SkyZoomToolbar extends StatelessWidget {
+  const _SkyZoomToolbar({required this.controller});
+  final ValueNotifier<SkyCamera> controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder(
       valueListenable: controller,
-      builder: (_, matrix, _) {
-        final zoom = matrix.getMaxScaleOnAxis();
+      builder: (_, camera, _) {
+        final zoom = camera.zoom;
         final label = zoom.toStringAsFixed(zoom % 1 == 0 ? 0 : 1);
         final targetStyle = IconButton.styleFrom(
           minimumSize: const Size.square(48),
@@ -1033,24 +1058,28 @@ class _SkyZoomToolbar extends StatelessWidget {
             IconButton(
               tooltip: 'Zoom out',
               style: targetStyle,
-              onPressed: zoom <= _minMapZoom
+              onPressed: zoom <= SkyCamera.minZoom
                   ? null
-                  : () => _zoom(1 / _mapZoomStep),
+                  : () =>
+                        controller.value = camera.withZoom(zoom / _mapZoomStep),
               icon: const Icon(Icons.remove),
             ),
             Text('$label×', semanticsLabel: 'Map zoom $label times'),
             IconButton(
               tooltip: 'Zoom in',
               style: targetStyle,
-              onPressed: zoom >= _maxMapZoom ? null : () => _zoom(_mapZoomStep),
+              onPressed: zoom >= SkyCamera.maxZoom
+                  ? null
+                  : () =>
+                        controller.value = camera.withZoom(zoom * _mapZoomStep),
               icon: const Icon(Icons.add),
             ),
             IconButton(
               tooltip: 'Reset map zoom',
               style: targetStyle,
-              onPressed: matrix.isIdentity()
+              onPressed: identical(camera, SkyCamera.home)
                   ? null
-                  : () => controller.value = Matrix4.identity(),
+                  : () => controller.value = SkyCamera.home,
               icon: const Icon(Icons.center_focus_strong),
             ),
           ],
@@ -1406,45 +1435,26 @@ String _lightLabel(SkyLight? light) => switch (light) {
 String _utcMinute(DateTime time) =>
     '${time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
 
-double _radius(Size size) => math.min(size.width, size.height) * .435;
-Matrix4 _centerChart(Offset anchor, double size, double zoom) {
-  final center = size / 2;
-  final boundary = size * (1 - zoom);
-  return Matrix4.diagonal3Values(zoom, zoom, zoom)..setTranslationRaw(
-    (center - anchor.dx * zoom).clamp(boundary, 0),
-    (center - anchor.dy * zoom).clamp(boundary, 0),
-    0,
-  );
-}
-
-Offset _plot(Horizon p, Size size) {
-  final center = size.center(Offset.zero);
-  final angle = p.az * math.pi / 180;
-  final radius = _radius(size) * (90 - p.alt) / 90;
-  return center + Offset(radius * math.sin(angle), -radius * math.cos(angle));
-}
-
 class _SkyChart extends CustomPainter {
-  const _SkyChart({
+  _SkyChart({
     required this.points,
+    required this.camera,
     required this.labelLayout,
     required this.selectedId,
     required this.light,
-  });
-  final List<(SkyObject, Horizon)> points;
+  }) : super(repaint: camera);
+  final List<(SkyObject, SkyDirection)> points;
+  final ValueNotifier<SkyCamera> camera;
   final SkyLabelLayout labelLayout;
   final String? selectedId;
   final SkyLight? light;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final radius = _radius(size);
-    final background = Paint()..color = const Color(0xff08111f);
-    canvas.drawRect(Offset.zero & size, background);
-    canvas.drawCircle(
-      center,
-      radius,
+    final view = camera.value;
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
       Paint()
         ..color = switch (light) {
           SkyLight.daylight => const Color(0xff254c6c),
@@ -1454,32 +1464,74 @@ class _SkyChart extends CustomPainter {
           SkyLight.night || null => const Color(0xff0b172a),
         },
     );
-    final grid = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = .7
-      ..color = const Color(0xff52657e);
-    for (final factor in [1.0, 2 / 3, 1 / 3]) {
-      canvas.drawCircle(center, radius * factor, grid);
+    // The horizon divides the perspective view into two half planes.
+    // Tint the below-horizon side, but render its real objects normally.
+    final corners = [
+      bounds.topLeft,
+      bounds.topRight,
+      bounds.bottomRight,
+      bounds.bottomLeft,
+    ];
+    final ground = <Offset>[], horizon = <Offset>[];
+    for (var i = 0; i < corners.length; i++) {
+      final a = corners[i], b = corners[(i + 1) % corners.length];
+      final ha = view.upAt(a, size), hb = view.upAt(b, size);
+      if (ha < 0) ground.add(a);
+      if ((ha < 0) != (hb < 0)) {
+        final point = Offset.lerp(a, b, ha / (ha - hb))!;
+        ground.add(point);
+        horizon.add(point);
+      }
     }
-    for (var i = 0; i < 8; i++) {
-      final a = math.pi * i / 4;
-      canvas.drawLine(
-        center,
-        center + Offset(math.sin(a) * radius, -math.cos(a) * radius),
-        grid,
+    if (ground.length >= 3) {
+      canvas.drawPath(
+        Path()..addPolygon(ground, true),
+        Paint()..color = const Color(0xff241d30),
       );
     }
-    final fixed = [
-      _fixedLabel(canvas, 'N', center + Offset(0, -radius - 13)),
-      _fixedLabel(canvas, 'E', center + Offset(radius + 12, 0)),
-      _fixedLabel(canvas, 'S', center + Offset(0, radius + 13)),
-      _fixedLabel(canvas, 'W', center + Offset(-radius - 12, 0)),
-      _fixedLabel(canvas, '90°', center + const Offset(12, -7), small: true),
+    if (horizon.length >= 2) {
+      canvas.drawLine(
+        horizon.first,
+        horizon.last,
+        Paint()
+          ..color = const Color(0xff8794ad)
+          ..strokeWidth = 1.2,
+      );
+      final center = Offset.lerp(horizon.first, horizon.last, .5)!;
+      final label = bounds.deflate(25).contains(center + const Offset(0, -11));
+      if (label)
+        _fixedLabel(
+          canvas,
+          'Horizon',
+          center + const Offset(0, -11),
+          small: true,
+        );
+    }
+    const compass = [
+      ('N', SkyDirection(0, 1, 0)),
+      ('E', SkyDirection(1, 0, 0)),
+      ('S', SkyDirection(0, -1, 0)),
+      ('W', SkyDirection(-1, 0, 0)),
+      ('Zenith', SkyDirection(0, 0, 1)),
+      ('Nadir', SkyDirection(0, 0, -1)),
     ];
+    final fixed = <Rect>[];
+    for (final (name, direction) in compass) {
+      final p = view.project(direction, size);
+      if (p != null && bounds.deflate(16).contains(p)) {
+        fixed.add(_fixedLabel(canvas, name, p, small: true));
+      }
+    }
+    final projected = <(SkyObject, Offset)>[];
+    for (final (object, direction) in points) {
+      if (view.project(direction, size) case final pixel?) {
+        projected.add((object, pixel));
+      }
+    }
     final labels = <(SkyObject, Offset, bool)>[];
     final starPaint = Paint();
     // Stars first; solar-system symbols must stay visible above dense stars.
-    for (final item in points.where(
+    for (final item in projected.where(
       (entry) => !entry.$1.isPlanetary && !entry.$1.isDeepSky,
     )) {
       final star = item.$1;
@@ -1490,7 +1542,7 @@ class _SkyChart extends CustomPainter {
         brightness.toDouble(),
       )!;
       canvas.drawCircle(
-        _plot(item.$2, size),
+        item.$2,
         (2.4 - star.magnitude * .27).clamp(.65, 3.0).toDouble(),
         starPaint,
       );
@@ -1499,22 +1551,22 @@ class _SkyChart extends CustomPainter {
       ..color = const Color(0xff8ab8e5)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1;
-    for (final item in points.where((entry) => entry.$1.isDeepSky)) {
-      final p = _plot(item.$2, size);
+    for (final item in projected.where((entry) => entry.$1.isDeepSky)) {
+      final p = item.$2;
       canvas.drawRect(Rect.fromCenter(center: p, width: 5, height: 5), deep);
     }
-    for (final item in points.where((entry) => entry.$1.isPlanetary)) {
+    for (final item in projected.where((entry) => entry.$1.isPlanetary)) {
       final body = item.$1;
-      final p = _plot(item.$2, size);
+      final p = item.$2;
       starPaint.color = body.id == 'moon'
           ? const Color(0xffc7e3f8)
           : const Color(0xffffc16b);
       canvas.drawCircle(p, 3.4, starPaint);
       if (body.id != selectedId) labels.add((body, p, false));
     }
-    for (final item in points) {
+    for (final item in projected) {
       if (item.$1.id != selectedId) continue;
-      final p = _plot(item.$2, size);
+      final p = item.$2;
       canvas.drawCircle(
         p,
         8.5,
@@ -1526,13 +1578,13 @@ class _SkyChart extends CustomPainter {
       labels.add((item.$1, p, true));
       break;
     }
-    final bounds = (Offset.zero & size).deflate(4);
+    final labelBounds = bounds.deflate(4);
     final text = <String, TextPainter>{};
     try {
       final requests = <SkyLabelRequest>[];
       for (final (object, anchor, selected) in labels) {
         final painter = _text(object.name, small: !selected)
-          ..layout(maxWidth: math.max(0, bounds.width));
+          ..layout(maxWidth: math.max(0, labelBounds.width));
         text[object.id] = painter;
         requests.add((
           id: object.id,
@@ -1542,7 +1594,7 @@ class _SkyChart extends CustomPainter {
         ));
       }
       final placements = labelLayout.place(
-        bounds: bounds,
+        bounds: labelBounds,
         requests: requests,
         fixedLabels: fixed,
         markers: [

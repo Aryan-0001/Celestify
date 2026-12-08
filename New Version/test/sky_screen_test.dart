@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:celestify_features/sky/device_sky.dart';
 import 'package:celestify_features/sky/observer_location.dart';
+import 'package:celestify_features/sky/sky_camera.dart';
+import 'package:celestify_features/sky/sky_map_gestures.dart';
 import 'package:celestify_features/sky/sky_label_layout.dart';
 import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
@@ -22,9 +23,11 @@ void main() {
     tester.view.physicalSize = const Size(360, 720);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+    final bookmarks = _MemoryBookmarks();
     await tester.pumpWidget(
       MaterialApp(
         home: SkyScreen(
+          bookmarks: bookmarks,
           clock: () => DateTime.utc(2026, 12, 8, 11),
           observerStore: _MemoryObserverStore(),
           catalogBundle: _TestCatalogs(
@@ -40,6 +43,14 @@ void main() {
     expect(find.textContaining('local time zone'), findsOneWidget);
     final orion = find.widgetWithText(ListTile, 'Orion Nebula');
     await tester.ensureVisible(orion);
+    await tester.tap(
+      find.descendant(of: orion, matching: find.byTooltip('Save target')),
+    );
+    await tester.pumpAndSettle();
+    expect(bookmarks.ids, contains('ngc-1'));
+    await tester.tap(find.text('Saved targets'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Remove saved target'), findsOneWidget);
     await tester.tap(orion);
     await tester.pumpAndSettle();
     expect(find.textContaining('Preview (paused)'), findsOneWidget);
@@ -117,24 +128,52 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final viewer = find.byType(InteractiveViewer);
-    final controller = tester
-        .widget<InteractiveViewer>(viewer)
-        .transformationController!;
-    expect(controller.value.isIdentity(), isTrue);
+    final controller = _camera(tester);
+    expect(controller.value, same(SkyCamera.home));
     await tester.tap(find.byTooltip('Follow phone compass'));
     await tester.pumpAndSettle();
-    device.pointing.add((azimuth: 90, altitude: 25, reliable: true));
+    device.pointing.add((
+      azimuth: 90,
+      altitude: 25,
+      reliable: true,
+      screenUp: null,
+    ));
     await tester.pumpAndSettle();
-    expect(controller.value.getMaxScaleOnAxis(), 3);
-    expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isFalse);
-    device.pointing.add((azimuth: 180, altitude: 20, reliable: false));
+    expect(
+      controller.value.forward.dot(const SkyDirection(1, 0, 0)),
+      greaterThan(.9),
+    );
+    expect(
+      tester.widget<SkyMapGestures>(find.byType(SkyMapGestures)).manual,
+      isFalse,
+    );
+    device.pointing.add((
+      azimuth: 180,
+      altitude: -70,
+      reliable: false,
+      screenUp: null,
+    ));
     await tester.pumpAndSettle();
     expect(find.textContaining('accuracy is low'), findsOneWidget);
+    expect(controller.value.forward.z, lessThan(-.93));
+    expect(find.textContaining('Point the back'), findsNothing);
+    device.pointing.add((
+      azimuth: 210,
+      altitude: -90,
+      reliable: true,
+      screenUp: const SkyDirection(0, 1, 0),
+    ));
+    await tester.pumpAndSettle();
+    expect(controller.value.forward.z, closeTo(-1, 1e-6));
+    expect(controller.value.up.y, closeTo(1, 1e-6));
+
     await tester.tap(find.byTooltip('Stop following phone'));
     await tester.pumpAndSettle();
-    expect(controller.value.isIdentity(), isTrue);
-    expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isTrue);
+    expect(controller.value, same(SkyCamera.home));
+    expect(
+      tester.widget<SkyMapGestures>(find.byType(SkyMapGestures)).manual,
+      isTrue,
+    );
     expect(device.pointing.hasListener, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
@@ -503,14 +542,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final chart = find.byType(InteractiveViewer);
-    final painted = find.descendant(
-      of: chart,
-      matching: find.byWidgetPredicate(
-        (w) => w is CustomPaint && w.painter != null,
-      ),
-    );
-    final dynamic painter = tester.widget<CustomPaint>(painted).painter;
+    final chart = find.byKey(const ValueKey('sky-map-canvas'));
+    final dynamic painter = tester.widget<CustomPaint>(chart).painter;
+    final controller = _camera(tester);
+    final jupiter = (painter.points as List<(SkyObject, SkyDirection)>)
+        .singleWhere((item) => item.$1.id == 'jupiter')
+        .$2;
+    controller.value = controller.value.look(jupiter).withZoom(1.5);
+    await tester.pumpAndSettle();
     final labelLayout = painter.labelLayout as SkyLabelLayout;
     final size = tester.getSize(chart);
     Offset? labelPoint;
@@ -523,14 +562,7 @@ void main() {
       }
     }
     expect(labelPoint, isNotNull);
-    final controller = tester
-        .widget<InteractiveViewer>(chart)
-        .transformationController!;
-    controller.value = Matrix4.diagonal3Values(1.5, 1.5, 1.5)
-      ..setTranslationRaw(-size.width / 4, -size.height / 4, 0);
-    await tester.pumpAndSettle();
-    final zoomed = MatrixUtils.transformPoint(controller.value, labelPoint!);
-    await tester.tapAt(tester.getTopLeft(chart) + zoomed);
+    await tester.tapAt(tester.getTopLeft(chart) + labelPoint!);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open observing planner'));
     await tester.pumpAndSettle();
@@ -567,10 +599,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final chart = find.byType(InteractiveViewer);
-    final controller = tester
-        .widget<InteractiveViewer>(chart)
-        .transformationController!;
+    final chart = find.byKey(const ValueKey('sky-map-canvas'));
+    final controller = _camera(tester);
     await tester.tapAt(tester.getTopLeft(chart) + const Offset(4, 4));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Open observing planner'), findsNothing);
@@ -584,26 +614,19 @@ void main() {
     }
 
     final nearby = find.text('Nearby objects');
-    final oldScroll = find.byType(Scrollable).first;
     await select('Polaris');
-    await tester.scrollUntilVisible(
-      find.text('Polaris'),
-      70,
-      scrollable: oldScroll,
-    );
+    await _pageReach(tester, find.text('Polaris'), 70);
     expect(nearby, findsNothing);
     await select('Mizar');
-    controller.value = Matrix4.diagonal3Values(2, 2, 2)
-      ..setTranslationRaw(-88, -64, 0);
-    final previous = controller.value.clone();
+    final previous = controller.value;
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(nearby, 85, scrollable: oldScroll);
+    await _pageReach(tester, nearby, 85);
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     await tester.tap(nearby);
     await tester.pumpAndSettle();
     expect(find.text('Near Mizar'), findsOneWidget);
-    expect(find.text('79Zet UMa'), findsOneWidget);
+    expect(find.text('Alcor'), findsOneWidget);
     final alcor = find.widgetWithText(ListTile, 'Alcor');
     await tester.ensureVisible(alcor);
     await tester.pumpAndSettle();
@@ -645,9 +668,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final scroll = find.byType(Scrollable).first;
     Future<void> reach(Finder finder, double delta) async {
-      await tester.scrollUntilVisible(finder, delta, scrollable: scroll);
+      await _pageReach(tester, finder, delta);
       await tester.pumpAndSettle();
     }
 
@@ -661,28 +683,21 @@ void main() {
     }
 
     final show = find.text('Show on map');
-    final viewer = find.byType(InteractiveViewer);
-    final controller = tester
-        .widget<InteractiveViewer>(viewer)
-        .transformationController!;
+    final viewer = find.byKey(const ValueKey('sky-map-canvas'));
+    final controller = _camera(tester);
     await select('Sirius');
     await reach(show, 100);
     // Search alone leaves the chart at full scale; locate is a deliberate action.
-    expect(controller.value.getMaxScaleOnAxis(), 1);
+    expect(controller.value.zoom, 1);
     await tester.tap(show);
     await tester.pumpAndSettle();
     final size = tester.getSize(viewer);
     final center = size.center(Offset.zero);
-    final radius = size.width * .435 * (90 - position.alt) / 90;
-    final theta = position.az * math.pi / 180;
-    final point =
-        center + Offset(radius * math.sin(theta), -radius * math.cos(theta));
-    final focus = MatrixUtils.transformPoint(controller.value, point);
-    expect(controller.value.getMaxScaleOnAxis(), 2.25);
-    expect((Offset.zero & size).contains(focus), isTrue);
-    expect((focus - center).distance, lessThan((point - center).distance));
+    final focus = controller.value.project(frame.direction(sirius), size)!;
+    expect(controller.value.zoom, 2.25);
+    expect((focus - center).distance, lessThan(1e-6));
     expect(tester.getCenter(viewer).dy, inInclusiveRange(56, 640));
-    final focusedMatrix = controller.value.clone();
+    final focusedMatrix = controller.value;
     now = now.add(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     expect(controller.value, focusedMatrix); // Locate does not auto-follow.
@@ -692,7 +707,11 @@ void main() {
     await tester.tap(earlier);
     await tester.pumpAndSettle();
     await reach(find.text('Below your horizon'), 100);
-    expect(show, findsNothing);
+    expect(show, findsOneWidget);
+    await tester.tap(show);
+    await tester.pumpAndSettle();
+    expect(controller.value.forward.z, lessThan(0));
+
     expect(find.text('Sirius'), findsOneWidget);
     await tester.tap(find.byTooltip('Open observing planner'));
     await tester.pumpAndSettle();
@@ -702,7 +721,7 @@ void main() {
     await select('Polaris');
     await reach(show, 100);
     expect(find.text('Polaris'), findsOneWidget);
-    expect(controller.value.getMaxScaleOnAxis(), 1);
+    expect(controller.value.zoom, 2.25);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -736,20 +755,21 @@ void main() {
     );
     await tester.pumpAndSettle();
     int visibleCount() {
-      final count = RegExp(r'(\d+) objects above the geometric horizon');
-      final label = tester.widget<Text>(find.textContaining(count)).data!;
-      return int.parse(count.firstMatch(label)!.group(1)!);
+      final dynamic painter = tester
+          .widget<CustomPaint>(find.byKey(const ValueKey('sky-map-canvas')))
+          .painter;
+      return (painter.points as List).length;
     }
 
     final initial = visibleCount();
     final slider = find.byType(Slider);
     tester.widget<Slider>(slider).onChanged!(6.5);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 1);
+    expect(visibleCount(), initial + 2);
     final layer = find.text('Plot brighter deep-sky objects');
     await tester.tap(layer);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 2);
+    expect(visibleCount(), initial + 3);
     tester.widget<Slider>(slider).onChanged!(2);
     await tester.pumpAndSettle();
     expect(visibleCount(), initial + 1);
@@ -789,11 +809,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Sirius').first);
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Sirius'),
-        130,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await _pageReach(tester, find.text('Sirius'), 130);
       expect(find.text('Sirius'), findsOneWidget);
       expect(find.textContaining(RegExp(r'Alt -?\d')), findsOneWidget);
       expect(find.textContaining(RegExp(r'Az \d')), findsOneWidget);
@@ -804,11 +820,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Andromeda Galaxy').first);
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Andromeda Galaxy'),
-        130,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await _pageReach(tester, find.text('Andromeda Galaxy'), 130);
       expect(find.text('Andromeda Galaxy'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Set observer location'));
@@ -821,11 +833,7 @@ void main() {
       await tester.enterText(find.byType(TextFormField).last, '151.21');
       await tester.tap(find.text('Apply location'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('-33.870°, 151.210°'),
-        -130,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await _pageReach(tester, find.text('-33.870°, 151.210°'), -130);
       expect(find.text('-33.870°, 151.210°'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
@@ -1121,4 +1129,21 @@ class _MemoryBookmarks implements TonightBookmarks {
   Future<void> save(Set<String> values) async {
     ids = {...values};
   }
+}
+
+ValueNotifier<SkyCamera> _camera(WidgetTester tester) =>
+    tester.widget<SkyMapGestures>(find.byType(SkyMapGestures)).camera;
+
+Future<void> _pageReach(WidgetTester tester, Finder target, num delta) async {
+  final page = find.byType(Scrollable).first;
+  final top = tester.getTopLeft(page);
+  final height = tester.getSize(page).height;
+  for (var i = 0; i < 25 && target.hitTestable().evaluate().isEmpty; i++) {
+    await tester.dragFrom(
+      top + Offset(5, height / 2),
+      Offset(0, -delta.toDouble()),
+    );
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(target);
 }

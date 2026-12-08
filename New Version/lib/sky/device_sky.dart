@@ -2,8 +2,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'observer_location.dart';
+import 'sky_math.dart';
 
-typedef SkyAim = ({double azimuth, double altitude, bool reliable});
+typedef SkyAim = ({
+  double azimuth,
+  double altitude,
+  bool reliable,
+  SkyDirection? screenUp,
+});
 
 abstract interface class SkyDevice {
   bool get supported;
@@ -48,7 +54,20 @@ class AndroidSkyDevice implements SkyDevice {
                 alt.abs() > 90) {
               throw const FormatException('Invalid pointing coordinates');
             }
+            final e = (row['upEast'] as num?)?.toDouble();
+            final n = (row['upNorth'] as num?)?.toDouble();
+            final u = (row['upSky'] as num?)?.toDouble();
+            final up =
+                e != null &&
+                    n != null &&
+                    u != null &&
+                    e.isFinite &&
+                    n.isFinite &&
+                    u.isFinite
+                ? SkyDirection(e, n, u)
+                : null;
             return (
+              screenUp: up != null && up.length > .5 ? up.unit : null,
               azimuth: az,
               altitude: alt,
               reliable: row['reliable'] == true,

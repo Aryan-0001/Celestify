@@ -59,8 +59,25 @@ Perform the on-screen steps even if the launch preflight passes.
 - Try with system Location off. Verify a clear fallback and manual entry.
 - Outdoors, with a known observer location, compare the compass crosshair to a
   known direction and altitude. Rotate the display at the same physical aim:
-  pointing should not turn with the UI. Aim below the horizon, then above it.
-  Try near metal and verify the low-accuracy notice when Android reports it.
+  aim stays centered and roll follows the screen. Aim north, through the
+  northeast, across north again, directly upward, straight downward, and back
+  above the horizon. The view must keep moving in every case; the crosshair
+  and view-altitude readout should stay active, with ground tinted when
+  below the horizon. Try near metal and verify the low-accuracy notice when
+  Android reports it.
 - Toggle the compass off, then confirm manual gestures work again. Background
   and resume the app in compass mode. Repeat on a device without a suitable
   rotation sensor if available.
+
+### Manual full-sphere map
+
+- With compass mode off and zoom at 1×, drag horizontally, vertically, and
+  diagonally. Drag repeatedly below the horizon and then back above. The chart
+  moves; the page does not scroll from a drag that starts inside it.
+- Scroll from outside the map, pinch in and out, and rotate the screen. The
+  camera orientation stays put on layout changes. Search a below-horizon
+  object and tap **Show on map**; it should center but stay marked below
+  the horizon in its details.
+- Try long continuous drags with star magnitude 6.5 and deep-sky markers on.
+  Watch for jumps at north, overhead, and straight down, and for dropped
+  frames on a midrange device. Report model/Android version and worst case.

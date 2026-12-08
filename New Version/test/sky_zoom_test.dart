@@ -1,3 +1,6 @@
+import 'package:celestify_features/sky/sky_camera.dart';
+import 'package:celestify_features/sky/sky_math.dart';
+import 'package:celestify_features/sky/sky_map_gestures.dart';
 import 'package:celestify_features/sky/observer_location.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +8,45 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'manual drags at 1x pan below the horizon and do not scroll the page',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            observerStore: _Observer(),
+            catalogBundle: _Fixture(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final chart = find.byKey(const ValueKey('sky-map-canvas'));
+      final camera = tester
+          .widget<SkyMapGestures>(find.byType(SkyMapGestures))
+          .camera;
+      final initialTop = tester.getTopLeft(chart);
+      for (var i = 0; i < 3; i++) {
+        await tester.drag(chart, const Offset(0, -125));
+        await tester.pumpAndSettle();
+      }
+      expect(camera.value.forward.z, lessThan(-.7));
+      expect(camera.value.zoom, 1);
+      expect(tester.getTopLeft(chart), initialTop);
+      final afterUp = camera.value.forward;
+      await tester.drag(chart, const Offset(85, 55));
+      await tester.pumpAndSettle();
+      expect(camera.value.forward.dot(afterUp), lessThan(.99));
+      final afterDiagonal = camera.value.forward;
+      await tester.drag(chart, const Offset(-130, 0));
+      await tester.pumpAndSettle();
+      expect(camera.value.forward.dot(afterDiagonal), lessThan(.8));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('short landscape supports time, layer, location and planner', (
     tester,
   ) async {
@@ -27,7 +69,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final list = find.byType(Scrollable).first;
     final addHour = find.text('+1 hour');
     await tester.tap(addHour);
     await tester.pumpAndSettle();
@@ -39,7 +80,7 @@ void main() {
       FilterChip,
       'Plot brighter deep-sky objects',
     );
-    await tester.scrollUntilVisible(layer, 100, scrollable: list);
+    await _pageReach(tester, layer, 100);
     await tester.pumpAndSettle();
     await tester.tap(layer);
     await tester.pumpAndSettle();
@@ -108,31 +149,29 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final chart = find.byType(InteractiveViewer);
+    final chart = find.byKey(const ValueKey('sky-map-canvas'));
     final transform = tester
-        .widget<InteractiveViewer>(chart)
-        .transformationController!;
+        .widget<SkyMapGestures>(find.byType(SkyMapGestures))
+        .camera;
     await tester.tap(find.byTooltip('Zoom in'));
     await tester.pumpAndSettle();
     // A deliberate off-center, finite pan in portrait chart coordinates.
-    transform.value = Matrix4.diagonal3Values(1.5, 1.5, 1.5)
-      ..setTranslationRaw(-130, -30, 0);
+    transform.value = transform.value.look(
+      SkyDirection.fromHorizon(const Horizon(230, -30)),
+    );
     await tester.pumpAndSettle();
     Offset anchor() {
       final size = tester.getSize(chart);
-      return transform.toScene(size.center(Offset.zero)) / size.width;
+      final direction = transform.value.ray(size.center(Offset.zero), size);
+      return Offset(direction.x, direction.z);
     }
 
     final portrait = anchor();
     await tester.binding.setSurfaceSize(const Size(700, 320));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      chart,
-      60,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await _pageReach(tester, chart, 60);
     expect(tester.getSize(chart).width, lessThan(390));
-    expect(transform.value.getMaxScaleOnAxis(), closeTo(1.5, 1e-8));
+    expect(transform.value.zoom, closeTo(1.5, 1e-8));
     expect(anchor().dx, closeTo(portrait.dx, 1e-8));
     expect(anchor().dy, closeTo(portrait.dy, 1e-8));
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -168,12 +207,11 @@ void main() {
     final plus = control('Zoom in');
     final minus = control('Zoom out');
     final reset = control('Reset map zoom');
-    final chart = find.byType(InteractiveViewer);
+    final chart = find.byKey(const ValueKey('sky-map-canvas'));
     final transform = tester
-        .widget<InteractiveViewer>(chart)
-        .transformationController!;
-    double scale() => transform.value.getMaxScaleOnAxis();
-    final center = tester.getSize(chart).center(Offset.zero);
+        .widget<SkyMapGestures>(find.byType(SkyMapGestures))
+        .camera;
+    double scale() => transform.value.zoom;
 
     expect(plus, findsOneWidget);
     expect(minus, findsOneWidget);
@@ -184,8 +222,10 @@ void main() {
     await tester.tap(plus);
     await tester.pump();
     expect(scale(), closeTo(1.5, 1e-9));
-    expect(transform.toScene(center).dx, closeTo(center.dx, 1e-9));
-    expect(transform.toScene(center).dy, closeTo(center.dy, 1e-9));
+    expect(
+      transform.value.forward.dot(SkyCamera.home.forward),
+      closeTo(1, 1e-9),
+    );
     expect(find.text('1.5×'), findsOneWidget);
 
     await tester.tap(minus);
@@ -203,7 +243,7 @@ void main() {
     await tester.tap(reset);
     await tester.pump();
     expect(scale(), 1);
-    expect(transform.toScene(center), center);
+    expect(transform.value, same(SkyCamera.home));
     // Zoom buttons must share the same controller as the existing pinch.
     await tester.ensureVisible(chart);
     await tester.pumpAndSettle();
@@ -225,11 +265,7 @@ void main() {
     await right.up();
     await tester.pumpAndSettle();
     expect(scale(), greaterThan(1));
-    await tester.scrollUntilVisible(
-      reset,
-      -90,
-      scrollable: find.byType(Scrollable).first,
-    );
+    await _pageReach(tester, reset, -90);
     expect(tester.widget<IconButton>(reset).onPressed, isNotNull);
     await tester.pumpAndSettle();
     await tester.tap(reset);
@@ -254,4 +290,18 @@ class _Fixture extends CachingAssetBundle {
 
   @override
   Future<String> loadString(String key, {bool cache = true}) async => '[]';
+}
+
+Future<void> _pageReach(WidgetTester tester, Finder target, num delta) async {
+  final page = find.byType(Scrollable).first;
+  final top = tester.getTopLeft(page);
+  final height = tester.getSize(page).height;
+  for (var i = 0; i < 25 && target.hitTestable().evaluate().isEmpty; i++) {
+    await tester.dragFrom(
+      top + Offset(5, height / 2),
+      Offset(0, -delta.toDouble()),
+    );
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(target);
 }

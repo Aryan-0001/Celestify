@@ -19,6 +19,32 @@ class Horizon {
   final double alt;
 }
 
+/// Local east, north and up; the direction of a sky object is a unit vector.
+class SkyDirection {
+  const SkyDirection(this.x, this.y, this.z);
+  factory SkyDirection.fromHorizon(Horizon p) {
+    final az = _rad(p.az), alt = _rad(p.alt);
+    final horizontal = math.cos(alt);
+    return SkyDirection(
+      math.sin(az) * horizontal,
+      math.cos(az) * horizontal,
+      math.sin(alt),
+    );
+  }
+  final double x, y, z;
+  double dot(SkyDirection v) => x * v.x + y * v.y + z * v.z;
+  SkyDirection cross(SkyDirection v) =>
+      SkyDirection(y * v.z - z * v.y, z * v.x - x * v.z, x * v.y - y * v.x);
+  SkyDirection operator +(SkyDirection v) =>
+      SkyDirection(x + v.x, y + v.y, z + v.z);
+  SkyDirection operator -(SkyDirection v) =>
+      SkyDirection(x - v.x, y - v.y, z - v.z);
+  SkyDirection operator *(double factor) =>
+      SkyDirection(x * factor, y * factor, z * factor);
+  double get length => math.sqrt(dot(this));
+  SkyDirection get unit => this * (1 / length);
+}
+
 enum SkyLight {
   daylight,
   civilTwilight,
@@ -180,27 +206,30 @@ class SkyFrame {
   Horizon position(SkyObject object) =>
       local(equatorial(object), distanceEarthRadii: object.distanceEarthRadii);
 
-  /// Chart-only position, or null below the geometric horizon.
-  ///
-  /// Rotate the fixed J2000 vector directly into local east/north/up. This
-  /// avoids an intermediate RA/Dec conversion for every catalog entry on
-  /// every tick, while retaining the exact epoch and observer of this frame.
-  Horizon? visiblePosition(SkyObject object) {
+  /// Rotate fixed J2000 catalog vectors directly into the local frame,
+  /// without doing per-object inverse trig on every sky frame.
+  SkyDirection direction(SkyObject object) {
     if (object._catalogVector case (final x, final y, final z)) {
       final precessionX = x * _cosZe - y * _sinZe;
       final equatorialX = precessionX * _cosTheta - z * _sinTheta;
       final equatorialY = x * _sinZe + y * _cosZe;
       final equatorialZ = precessionX * _sinTheta + z * _cosTheta;
       final meridian = equatorialX * _cosHourZero + equatorialY * _sinHourZero;
-      final up = equatorialZ * _sinLat + meridian * _cosLat;
-      // Use the general path at the boundary and at the azimuth singularity
-      // to keep rounding from changing whether (or where) an object appears.
-      if (up < -1e-10) return null;
-      if (up > 1e-10 && up < 1 - 1e-12) {
-        final east = equatorialY * _cosHourZero - equatorialX * _sinHourZero;
-        final north = equatorialZ * _cosLat - meridian * _sinLat;
-        return _horizon(east, north, up);
-      }
+      return SkyDirection(
+        equatorialY * _cosHourZero - equatorialX * _sinHourZero,
+        equatorialZ * _cosLat - meridian * _sinLat,
+        equatorialZ * _sinLat + meridian * _cosLat,
+      );
+    }
+    return SkyDirection.fromHorizon(position(object));
+  }
+
+  /// Above-horizon helper for observing algorithms, not a map restriction.
+  Horizon? visiblePosition(SkyObject object) {
+    final vector = direction(object);
+    if (vector.z < -1e-10) return null;
+    if (vector.z > 1e-10 && vector.z < 1 - 1e-12) {
+      return _horizon(vector.x, vector.y, vector.z);
     }
     final p = position(object);
     return p.alt >= 0 ? p : null;

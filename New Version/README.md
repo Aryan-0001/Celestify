@@ -40,10 +40,12 @@ request background location.
 
 Tap the compass button on Android to follow the direction the back of the phone
 is pointing, using the rotation-vector sensor and local magnetic declination.
-The map remains north-up, with a crosshair at the center while pointing above
-the horizon. This is approximate: follow the low-accuracy warning, and use the
+The view follows the back of the phone through the entire sphere, including
+below the horizon, and accounts for phone roll and display rotation. The
+crosshair stays centered, with short frame-by-frame smoothing between sensor
+readings. Pointing is approximate. Check the low-accuracy warning or use the
 manual chart if the device lacks a suitable sensor. Tap the compass again to
-restore manual pan and zoom.
+restore the previous manual view.
 
 Android backup
 rules exclude the observer settings from Auto Backup and Android device
@@ -60,16 +62,20 @@ using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.
-You can pinch to zoom or use the map’s − and + buttons (1× to 8×).
-Press Reset map zoom to return to the full, centered horizon view.
+Drag anywhere inside the map to turn the view in any direction, even at 1×.
+Swipe outside the map to scroll the page. Pinch or use − and + to zoom (1×
+to 8×). Reset returns to the default north-facing view. Below-horizon
+objects are drawn on a tinted background: these positions are for
+exploration, not an indication the objects are currently observable.
 Nearby planet names are repositioned when they would overlap. Tap a
 marker or its name to select it, or use Search even when a name cannot
 fit on the chart. If several markers nearly touch, the selected object’s
 **Nearby objects** button lets you switch to another marker without
 changing zoom or pan.
-Select an object above your horizon and tap Show on map in its details to
-zoom to its position. This does not follow the object as time advances; the
-24-hour planner still works for objects that are below your horizon.
+Tap Show on map in any selected object's details to center and zoom to its
+position, even below the horizon. The chart does not track the object as time
+advances. Horizon status and the 24-hour planner still indicate actual
+geometric observing windows.
 Pause the chart or scrub in 15-minute steps up to 24 hours either side of
 the paused time; Live now
 returns to the real clock. The sky background shows the current twilight

@@ -12,11 +12,14 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
+import android.view.Surface
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.hypot
 
 class MainActivity : FlutterActivity() {
@@ -144,11 +147,14 @@ class MainActivity : FlutterActivity() {
         val longitude = (aimArgs?.get("longitude") as? Number)?.toFloat() ?: return
         val declination = GeomagneticField(latitude, longitude, 0f, System.currentTimeMillis()).declination
         val rotation = FloatArray(9)
+        val declinationRadians = Math.toRadians(declination.toDouble())
+        val declinationCos = cos(declinationRadians)
+        val declinationSin = sin(declinationRadians)
         val listener = object : SensorEventListener {
             private var last = 0L
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
             override fun onSensorChanged(event: SensorEvent) {
-                if (event.timestamp - last < 66_000_000L) return
+                if (event.timestamp - last < 33_000_000L) return
                 last = event.timestamp
                 SensorManager.getRotationMatrixFromVector(rotation, event.values)
                 // Look through the back of the phone along device -Z. Display
@@ -161,7 +167,24 @@ class MainActivity : FlutterActivity() {
                 val error = event.values.getOrNull(4)
                 val reliable = event.accuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM &&
                     (error == null || error < 0 || error <= 0.35f)
-                sink.success(mapOf("azimuth" to azimuth, "altitude" to altitude, "reliable" to reliable))
+                // The displayed screen-up axis also follows phone roll. For
+                // landscape remap the device axes to the current display.
+                @Suppress("DEPRECATION")
+                val displayRotation = windowManager.defaultDisplay.rotation
+                val (column, sign) = when (displayRotation) {
+                    Surface.ROTATION_90 -> 0 to -1.0
+                    Surface.ROTATION_180 -> 1 to -1.0
+                    Surface.ROTATION_270 -> 0 to 1.0
+                    else -> 1 to 1.0
+                }
+                val upEast = rotation[column] * sign
+                val upNorth = rotation[3 + column] * sign
+                sink.success(mapOf(
+                    "azimuth" to azimuth, "altitude" to altitude, "reliable" to reliable,
+                    "upEast" to (upEast * declinationCos + upNorth * declinationSin),
+                    "upNorth" to (upNorth * declinationCos - upEast * declinationSin),
+                    "upSky" to rotation[6 + column] * sign,
+                ))
             }
         }
         if (sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)) {
