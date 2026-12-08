@@ -236,3 +236,16 @@ References: [Flutter Android release instructions](https://docs.flutter.dev/depl
 [Google Play target SDK](https://developer.android.com/google/play/requirements/target-sdk),
 [Android 16 KB compatibility](https://developer.android.com/guide/practices/page-sizes),
 and [Google Play technical quality requirements](https://support.google.com/googleplay/android-developer/answer/17492799).
+
+### Sky object profiles and photo packs
+
+Tap a plotted marker or label to read its object profile. Search can also open
+the Orion constellation and Milky Way profiles without assigning either an
+artificial point on the map. Coordinates in a profile are a snapshot of the
+map time and observer when opened. The optional credited astrophotographs are
+reference photos, not live views or calibrated sky-survey tiles.
+
+Private build photos are supplied locally under `assets/sky_photos/`; they
+are not in the public repository. An ordinary repository build runs offline
+without them and does not show empty photo slots. See
+`assets/sky_catalog_attribution.txt` for boundary and catalog sources.

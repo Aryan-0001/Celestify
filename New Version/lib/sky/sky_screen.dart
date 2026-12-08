@@ -15,6 +15,8 @@ import 'observing_window.dart';
 import 'sky_camera.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
+import 'sky_profile_catalog.dart';
+import 'sky_profile_sheet.dart';
 import 'sky_map_gestures.dart';
 import 'sky_search_index.dart';
 import 'sky_symbols.dart';
@@ -80,6 +82,65 @@ class _SkyScreenState extends State<SkyScreen>
   Map<String, SkyObject> _catalogById = const {};
   SkySearchIndex _catalogSearch = SkySearchIndex(const []);
   String? _selection;
+  Set<String> _photoAssets = const {};
+  bool _profileOpen = false;
+
+  Future<void> _loadPhotoIndex() async {
+    try {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      final photos = manifest.listAssets().where(
+        (path) => path.startsWith('assets/sky_photos/') && path.endsWith('.jpg'),
+      ).toSet();
+      if (mounted && photos.isNotEmpty) setState(() => _photoAssets = photos);
+    } catch (_) {
+      // Optional photos must not block the offline catalog.
+    }
+  }
+
+  Future<void> _openProfile(SkyObject object) async {
+    if (!mounted || _profileOpen) return;
+    _profileOpen = true;
+    final frame = SkyFrame(_mapTime, _lat, _lon);
+    final position = skyRegionKind(object.id) == null ? frame.position(object) : null;
+    try {
+      final closeUp = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        constraints: const BoxConstraints(maxWidth: 620),
+        builder: (context) => SkyProfileSheet(
+          object: object,
+          frame: frame,
+          paused: _previewBase != null,
+          photoAsset: skyPhotoAsset(object.id, _photoAssets),
+          onCloseUp: position == null ? null : () => Navigator.pop(context, true),
+        ),
+      );
+      if (closeUp == true && mounted && position != null) {
+        final current = SkyFrame(_mapTime, _lat, _lon);
+        final target = object.isPlanetary
+            ? current.solarSystem().where((o) => o.id == object.id).firstOrNull
+            : object;
+        if (target == null) return;
+        setState(() {
+          _selection = target.id;
+          if (!_expandedMap) {
+            _expandedMap = true;
+            _backToControls = true;
+          }
+        });
+        await _zoomToSelected(target, current.position(target));
+      }
+    } finally {
+      _profileOpen = false;
+    }
+  }
+
+  void _tapObject(SkyObject object) {
+    setState(() => _selection = object.id);
+    unawaited(_openProfile(object));
+  }
   String? _loadError;
   bool _loading = true;
   Timer? _clock;
@@ -226,6 +287,7 @@ class _SkyScreenState extends State<SkyScreen>
     _now = _readClock();
     WidgetsBinding.instance.addObserver(this);
     _loadCatalogs();
+    unawaited(_loadPhotoIndex());
     _loadObserver();
     _startClock();
   }
@@ -453,10 +515,10 @@ class _SkyScreenState extends State<SkyScreen>
           .map((row) => SkyObject.fromHyg(row as List<dynamic>))
           .toList(growable: false);
       final deep = (jsonDecode(files.last) as List<dynamic>)
-          .map((row) => SkyObject.fromOpenNgc(row as List<dynamic>))
+          .map((row) => skyProfileCatalogObject(row as List<dynamic>))
           .toList(growable: false);
       if (!mounted || request != _catalogRequest) return;
-      final search = SkySearchIndex(decoded.followedBy(deep));
+      final search = SkySearchIndex([...decoded, ...deep, ...skyProfileExtras]);
       setState(() {
         _stars = decoded;
         _deepSkyCount = deep.length;
@@ -467,7 +529,8 @@ class _SkyScreenState extends State<SkyScreen>
           });
         _catalogSearch = search;
         _catalogById = {
-          for (final object in [...decoded, ...deep]) object.id: object,
+          for (final object in [...decoded, ...deep, ...skyProfileExtras])
+            object.id: object,
         };
         _loading = false;
         _loadError = null;
@@ -557,6 +620,11 @@ class _SkyScreenState extends State<SkyScreen>
         delegate: delegate,
       );
       if (!mounted || selected == null) return;
+      if (skyRegionKind(selected.id) != null) {
+        await delegate.routeCompleted;
+        if (mounted) unawaited(_openProfile(selected));
+        return;
+      }
       setState(() => _selection = selected.id);
       if (_aiming) _stopAim();
       final frame = _searchSky().frame;
@@ -656,22 +724,16 @@ class _SkyScreenState extends State<SkyScreen>
     final bodies = frame.solarSystem();
     final selected = _selectedAt(() => bodies);
     final selectedPosition = selected == null ? null : frame.position(selected);
-    final plotObjects = [
+    final plotObjects = <SkyObject>{
       ...bodies,
       ..._stars,
       if (_showDeepSky) ..._brightDeepSky,
-      if (selected != null &&
-          selected.isDeepSky &&
-          (!_showDeepSky ||
-              selected.magnitude > 9 ||
-              !_catalogById.containsKey(selected.id)))
-        selected,
-      if (selected != null &&
-          !selected.isDeepSky &&
-          !selected.isPlanetary &&
-          !_catalogById.containsKey(selected.id))
-        selected,
-    ];
+      if (_showDeepSky)
+        for (final id in skyPhotographedIds(_photoAssets))
+          if (_catalogById[id] case final object?)
+            if (object.isDeepSky) object,
+      if (selected != null && !selected.isPlanetary) selected,
+    };
     final directions = <(SkyObject, SkyDirection)>[];
     for (final object in plotObjects) {
       if (!object.isPlanetary &&
@@ -716,6 +778,53 @@ class _SkyScreenState extends State<SkyScreen>
       },
     );
 
+    final orion = _catalogById['ngc-NGC1976'];
+    final photoCandidates = [
+      if (selected != null) selected,
+      if (orion != null && selected?.id != orion.id) orion,
+    ].where((object) => skyPhotoAsset(object.id, _photoAssets) != null)
+      .map((object) => (object, frame.direction(object)))
+      .toList(growable: false);
+
+    Widget closeUpPhoto(Size size) => ValueListenableBuilder(
+      valueListenable: _view,
+      builder: (_, camera, _) {
+        if (camera.zoom < SkyCamera.detailZoom * 2 || size.shortestSide < 180) {
+          return const SizedBox.shrink();
+        }
+        final center = size.center(Offset.zero);
+        final limit = size.shortestSide * .19;
+        for (final (target, direction) in photoCandidates) {
+          final anchor = camera.project(direction, size);
+          if (anchor == null || (anchor - center).distance > limit) continue;
+          final side = size.shortestSide * .57;
+          return Stack(
+            children: [
+              Positioned(
+                left: anchor.dx - side / 2,
+                top: anchor.dy - side / 2,
+                width: side,
+                height: side,
+                child: Material(
+                  color: const Color(0xec10131f),
+                  borderRadius: BorderRadius.circular(14),
+                  clipBehavior: Clip.antiAlias,
+                  child: SkyCreditedPhoto(
+                    key: ValueKey('map-photo-${target.id}'),
+                    asset: skyPhotoAsset(target.id, _photoAssets)!,
+                    subject: target.name,
+                    archival: target.isPlanetary,
+                    onMap: true,
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+        return const SizedBox.shrink();
+      },
+    );
+
     Widget skyMap(Size canvasSize, {bool expanded = false}) =>
         SizedBox.fromSize(
           key: _chartKey,
@@ -731,10 +840,12 @@ class _SkyScreenState extends State<SkyScreen>
                   manual: !_aiming,
                   onTap: (localPosition) {
                     final labelId = _labelLayout.hit(localPosition);
-                    if (labelId != null &&
-                        directions.any((entry) => entry.$1.id == labelId)) {
-                      setState(() => _selection = labelId);
-                      return;
+                    if (labelId != null) {
+                      final label = directions.where((entry) => entry.$1.id == labelId).firstOrNull;
+                      if (label != null) {
+                        _tapObject(label.$1);
+                        return;
+                      }
                     }
                     SkyObject? nearest;
                     var best = 17.0 * 17.0;
@@ -749,9 +860,7 @@ class _SkyScreenState extends State<SkyScreen>
                       }
                     }
                     final picked = nearest;
-                    if (picked != null) {
-                      setState(() => _selection = picked.id);
-                    }
+                    if (picked != null) _tapObject(picked);
                   },
                   child: RepaintBoundary(
                     child: CustomPaint(
@@ -772,6 +881,8 @@ class _SkyScreenState extends State<SkyScreen>
                     ),
                   ),
                 ),
+                if (photoCandidates.isNotEmpty)
+                  IgnorePointer(child: closeUpPhoto(canvasSize)),
                 if (!expanded)
                   Positioned(
                     bottom: 6,
@@ -907,12 +1018,18 @@ class _SkyScreenState extends State<SkyScreen>
               onPressed: _toggleExpandedMap,
               icon: const Icon(Icons.tune),
             ),
-          if (selected != null)
+          if (selected != null) ...[
+            IconButton(
+              tooltip: 'Object details',
+              onPressed: () => _openProfile(selected),
+              icon: const Icon(Icons.info_outline),
+            ),
             IconButton(
               tooltip: 'Open observing planner',
               onPressed: () => _showObservingWindow(selected),
               icon: const Icon(Icons.schedule),
             ),
+          ],
           IconButton(
             tooltip: 'Search sky objects',
             onPressed: _loading ? null : () => _search(bodies),
@@ -1536,6 +1653,7 @@ class _SearchSky {
   late final _bodies = {for (final body in frame.solarSystem()) body.id: body};
 
   String horizonLabel(SkyObject object) {
+    if (skyRegionKind(object.id) case final kind?) return kind;
     final current = object.isPlanetary ? _bodies[object.id] : object;
     final status = current == null
         ? 'Position unavailable'

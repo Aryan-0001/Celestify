@@ -8,3 +8,6 @@ build/
 *.keystore
 key.properties
 coverage/
+
+# Owner-supplied photos are optional local assets, not public source files.
+assets/sky_photos/*.jpg

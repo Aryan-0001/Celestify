@@ -886,6 +886,13 @@ void main() {
       expect(hitPoints.keys, containsAll(['hyg-1', 'ngc-NGC1', 'ngc-NGC2']));
       await tester.tapAt(tester.getTopLeft(chart) + hitPoints['ngc-NGC1']!);
       await tester.pumpAndSettle();
+      final title = find.byKey(const ValueKey('sky-profile-title'));
+      expect(tester.widget<Text>(title).data, 'Example Galaxy');
+      expect(find.text('Where to find it'), findsOneWidget);
+      expect(find.textContaining('Constellation:'), findsOneWidget);
+      expect(find.textContaining('Photo:'), findsNothing);
+      await tester.tap(find.byTooltip('Close object details'));
+      await tester.pumpAndSettle();
       expect(find.text('Example Galaxy'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -929,12 +936,95 @@ void main() {
     expect(labelPoint, isNotNull);
     await tester.tapAt(tester.getTopLeft(chart) + labelPoint!);
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('sky-profile-title'))).data,
+      'Jupiter',
+    );
+    await tester.tap(find.byTooltip('Close object details'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open observing planner'));
     await tester.pumpAndSettle();
     expect(find.text('Plan: Jupiter'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('Orion region search opens a profile without a fake map point', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          startExpanded: true,
+          clock: () => DateTime.utc(2026, 12, 8),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final before = _camera(tester).value;
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Orion constellation');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Orion constellation'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('sky-profile-title')), findsOneWidget);
+    expect(find.text('Close-up on map'), findsNothing);
+    expect(_camera(tester).value, same(before));
+    await tester.tap(find.byTooltip('Close object details'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Orion Nebula close-up shows the credited photo, not the constellation', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final deeprows = (jsonDecode(File('assets/sky_deep_sky.json').readAsStringSync()) as List)
+        .where((row) => row[0] == 'NGC1976').toList();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          startExpanded: true,
+          clock: () => DateTime.utc(2026, 12, 8),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(deep: jsonEncode(deeprows)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search sky objects'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'M42');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Great Orion Nebula'));
+    await tester.pumpAndSettle();
+    final photo = find.byKey(const ValueKey('map-photo-ngc-NGC1976'));
+    expect(photo, findsNothing);
+    await tester.tap(find.byTooltip('Object details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Photo: @astro_.0101'), findsOneWidget);
+    expect(find.bySemanticsLabel('Astrophotograph of Great Orion Nebula'), findsOneWidget);
+    final closeUp = find.text('Close-up on map');
+    final sheet = find.descendant(of: find.byType(BottomSheet), matching: find.byType(Scrollable));
+    await tester.scrollUntilVisible(closeUp, 140, scrollable: sheet.first);
+    await tester.tap(closeUp);
+    await tester.pumpAndSettle();
+    expect(photo, findsOneWidget);
+    expect(_camera(tester).value.zoom, SkyCamera.maxZoom);
+    final controller = _camera(tester);
+    controller.value = controller.value.lookLevel(const SkyDirection(0, 0, 1));
+    await tester.pumpAndSettle();
+    expect(photo, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
 
   testWidgets('nearby choice selects distinct stars without moving the map', (
     tester,
@@ -1134,10 +1224,10 @@ void main() {
     final layer = find.text('Plot brighter deep-sky objects');
     await tester.tap(layer);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 1);
+    expect(visibleCount(), frame.solarSystem().length + 2);
     tester.widget<Slider>(slider).onChanged!(2);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial - 1);
+    expect(visibleCount(), frame.solarSystem().length);
 
     await tester.tap(find.byTooltip('Search sky objects'));
     await tester.pumpAndSettle();
@@ -1145,7 +1235,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Faint test star'));
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial);
+    expect(visibleCount(), frame.solarSystem().length + 1);
     expect(find.text('Faint test star'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });

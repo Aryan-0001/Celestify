@@ -393,6 +393,25 @@ async function main() {
     console.log('Home target previews and About’s Instagram action passed.');
     await tap(/^Back$/);
   }
+  if (process.env.CELESTIFY_PRIVATE_PHOTOS === '1') {
+    await tapHomeTool(homeSky);
+    await openSearch('M42');
+    await click(await searchRow('Great Orion Nebula', /geometric horizon/));
+    await tap(/^Object details$/);
+    await locate(/^Close object details$/);
+    await locate(/Astrophotograph of Great Orion Nebula/);
+    await locate(/Photo: @astro_\.0101/);
+    await tap(/^Close object details$/);
+    await tap(/^Zoom to selected object$/);
+    await locate(/(?:^|\n)Map zoom 64 times(?:$|\n)/);
+    await locate(/Astrophotograph of Great Orion Nebula/);
+    await tap(/^Reset map zoom$/);
+    await locate(/(?:^|\n)Map zoom 1 times(?:$|\n)/);
+    await until(async () => !(await evaluate(labels)).some(({label}) =>
+      label.includes('Astrophotograph of Great Orion Nebula')), 'photo hides on zoom-out');
+    console.log('Orion Nebula profile and centered close-up show the credited private photo.');
+    await tap(/^Back$/);
+  }
   await tapHomeTool(homeSky);
   await locate(/^Show Sky controls$/);
   await locate(/^Full sky map\./);
