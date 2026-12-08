@@ -78,10 +78,12 @@ The Sun, Moon, and all seven other major planets are calculated separately.
 Drag inside the map to look in any direction at 1×. Manual drags keep the
 horizon level, and resetting the view centers the horizon facing north. Looking
 up or down moves it naturally, including off-screen near zenith or nadir.
-Swipe outside the map to scroll the page. Tap **Expand sky map** to give
-the chart most of the screen, without resetting the view or clock. Use the
-exit icon, system Back, or desktop Escape to return to the controls. Pinch or use − and + to zoom (1×
-to 8×). Reset returns to the default north-facing view. Below-horizon
+Sky opens edge to edge with compact controls over the map. Tap **Show Sky
+controls** for the full observing tools, then **Expand sky map** to return
+to the full chart without resetting your view or time. On the initial
+fullscreen view, system Back returns Home. Pinch or use − and + to zoom up to 64×. Select an object and tap **Zoom to
+selected object** to center its marker at maximum zoom. Close-up shapes
+are schematic symbols, not the objects’ apparent size or appearance. Reset returns to the default north-facing view. Below-horizon
 objects are drawn on a tinted background: these positions are for
 exploration, not an indication the objects are currently observable.
 Nearby planet names are repositioned when they would overlap. Tap a

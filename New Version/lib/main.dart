@@ -24,6 +24,7 @@ class CelestifyFeaturesApp extends StatelessWidget {
         '/sky': (context) {
           final target = ModalRoute.settingsOf(context)?.arguments;
           return SkyScreen(
+            startExpanded: true,
             initialTarget: target is TonightTarget ? target : null,
           );
         },

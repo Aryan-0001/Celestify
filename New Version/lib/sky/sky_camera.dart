@@ -14,7 +14,10 @@ class SkyCamera {
     1,
   );
   static const minZoom = 1.0;
-  static const maxZoom = 8.0;
+  // Symbol close-ups begin beyond the old viewing range. At the maximum,
+  // the map is still an angular chart, not a simulated magnifying telescope.
+  static const detailZoom = 8.0;
+  static const maxZoom = 64.0;
   final SkyDirection forward, right, up;
   final double zoom;
 

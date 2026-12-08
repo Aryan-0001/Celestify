@@ -154,19 +154,32 @@ async function reload() {
   }, 'map or home after reload');
   if (destination.label !== 'Set observer location') await tapHomeTool(homeSky);
   await locate(/^Set observer location$/);
+  const controls = (await evaluate(labels)).find(({label}) => label === 'Show Sky controls');
+  if (controls) await click(controls);
 }
 async function tabToNextField() {
   for (const type of ['keyDown','keyUp']) {
     await send('Input.dispatchKeyEvent', {type, key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
   }
 }
-async function waitForEditor(expectedValue = null) {
-  await until(async () => evaluate(`(() => {
+async function editorHasValue(expectedValue = null) {
+  return evaluate(`(() => {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
     return /^(INPUT|TEXTAREA)$/.test(active?.tagName) &&
       (${JSON.stringify(expectedValue)} === null || active.value === ${JSON.stringify(expectedValue)});
-  })()`), expectedValue === null ? 'text editor has focus' : 'editor contains the expected value');
+  })()`);
+}
+async function waitForEditor(expectedValue = null) {
+  await until(() => editorHasValue(expectedValue),
+    expectedValue === null ? 'text editor has focus' : 'editor contains the expected value');
+}
+async function focusNumberField(previousValue) {
+  await until(async () => {
+    if (await editorHasValue(previousValue)) return true;
+    await tabToNextField();
+    return false;
+  }, `focus coordinate with value ${previousValue}`);
 }
 async function openSearch(query) {
   await tap(/^Search sky objects$/);
@@ -195,6 +208,9 @@ async function viewport(w, h) {
   });
   await until(async () => evaluate(`innerWidth === ${w} && innerHeight === ${h}`),
     `viewport ${w}x${h}`);
+  // The DOM updates innerWidth before Flutter's render and semantics trees
+  // replace the old toolbar hit targets. Wait for the layout to settle.
+  await sleep(350);
 }
 
 const autofillForms = `(() => {
@@ -353,6 +369,14 @@ async function main() {
     const target = await locate(/^[^\n]+\n[^\n]+° high$/);
     await click(target);
     await locate(/^Live now$/);
+    if (process.env.CELESTIFY_CLOSEUP === '1') {
+      await sleep(350);
+      await tap(/^Zoom to selected object$/);
+      await locate(/(?:^|\n)Map zoom 64 times(?:$|\n)/);
+      await tap(/^Reset map zoom$/);
+      await locate(/(?:^|\n)Map zoom 1 times(?:$|\n)/);
+      console.log('Selected object centers at maximum zoom and resets to the wide sky.');
+    }
     await tap(/^Back$/);
     await locate(/Tonight’s top targets/);
     await tap(/^Open navigation menu$/);
@@ -370,6 +394,12 @@ async function main() {
     await tap(/^Back$/);
   }
   await tapHomeTool(homeSky);
+  await locate(/^Show Sky controls$/);
+  await locate(/^Full sky map\./);
+  await viewport(height, width);
+  await locate(/^Show Sky controls$/);
+  await viewport(width, height);
+  await tap(/^Show Sky controls$/);
   await locate(/8920 stars, 12099 deep-sky objects/);
   if (process.env.CELESTIFY_STALL_CATALOG === '1') {
     await verifyCatalogRecovery();
@@ -393,7 +423,8 @@ async function main() {
     await locate(/(?:^|\n)Map zoom 1\.5 times(?:$|\n)/);
     await viewport(width, height);
     await tap(/^Exit expanded sky map$/);
-    await locate(/(?:^|\n)Map zoom 1\.5 times(?:$|\n)/);
+    await locate(/^Expand sky map$/);
+    await locate(/^Map zoom 1\.5 times$/);
     await tap(/^Reset map zoom$/);
     console.log('Expanded Sky preserved zoom across rotation and return.');
   }
@@ -457,9 +488,9 @@ async function main() {
   await tap(/^Set observer location$/);
   await locate(/^Observer location$/);
   await sleep(250);
-  await tabToNextField();
+  await focusNumberField('28.6139');
   await editNumber('-33.87', '28.6139');
-  await tabToNextField();
+  await focusNumberField('77.209');
   await editNumber('151.21', '77.209');
   await tap(/^Apply location$/);
   await locate(/-33\.870°, 151\.210°/);

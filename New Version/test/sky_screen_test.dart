@@ -17,6 +17,130 @@ import 'package:celestify_features/sky/tonight_dialog.dart';
 
 void main() {
   testWidgets(
+    'selected close-up tracks live clock until the user pans or resets',
+    (tester) async {
+      final best = DateTime.utc(2026, 12, 8, 23, 40);
+      var now = best;
+      const location = ObserverLocation.newDelhi;
+      final object = SkyObject.fromOpenNgc([
+        1,
+        'Orion Nebula',
+        'M42',
+        83.8187,
+        -5.3897,
+        4,
+        'Nebula',
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            startExpanded: true,
+            clock: () => now,
+            observerStore: _MemoryObserverStore(),
+            catalogBundle: _TestCatalogs(
+              deep: '[[1,"Orion Nebula","M42",83.8187,-5.3897,4,"Nebula"]]',
+            ),
+            initialTarget: (
+              object: object,
+              best: best,
+              start: best,
+              end: best,
+              altitude: 45.0,
+              moonPenalty: 0.0,
+              score: 45.0,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Zoom to selected object'));
+      await tester.pumpAndSettle();
+      final camera = _camera(tester);
+      expect(camera.value.zoom, SkyCamera.maxZoom);
+      await tester.tap(find.text('Live now'));
+      now = best.add(const Duration(minutes: 15));
+      await tester.pump(const Duration(seconds: 2));
+      final direction = SkyFrame(
+        now,
+        location.latitude,
+        location.longitude,
+      ).direction(object);
+      expect((camera.value.forward - direction).length, lessThan(1e-8));
+      await tester.drag(
+        find.byKey(const ValueKey('sky-map-canvas')),
+        const Offset(80, 0),
+      );
+      await tester.pump();
+      final panned = camera.value.forward;
+      expect((panned - direction).length, greaterThan(1e-5));
+      now = now.add(const Duration(minutes: 15));
+      await tester.pump(const Duration(seconds: 2));
+      expect((camera.value.forward - panned).length, lessThan(1e-8));
+      await tester.tap(find.byTooltip('Reset map zoom'));
+      await tester.pump();
+      expect(camera.value.zoom, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'default fullscreen chart fills the viewport behind its controls',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.padding = const FakeViewPadding(top: 28, bottom: 24);
+      tester.view.viewPadding = const FakeViewPadding(top: 28, bottom: 24);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SkyScreen(
+                      startExpanded: true,
+                      observerStore: _MemoryObserverStore(),
+                      catalogBundle: _TestCatalogs(),
+                    ),
+                  ),
+                ),
+                child: const Text('Open Sky'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final chart = find.byKey(const ValueKey('sky-map-canvas'));
+      await tester.tap(find.text('Open Sky'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(chart), Offset.zero & const Size(360, 640));
+      expect(tester.getTopLeft(find.byTooltip('Zoom in')).dy, greaterThan(75));
+      expect(
+        tester.getBottomLeft(find.text('Pause').hitTestable()).dy,
+        lessThan(617),
+      );
+      expect(find.byTooltip('Show Sky controls'), findsOneWidget);
+      tester.view.physicalSize = const Size(640, 360);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(chart), Offset.zero & const Size(640, 360));
+      await tester.tap(find.byTooltip('Show Sky controls'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(chart).width, lessThan(640));
+      expect(find.byTooltip('Expand sky map'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Sky'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Open Sky'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'expanded map fits portrait and wide screens, preserves camera, and closes with Escape or Back',
     (tester) async {
       tester.view.devicePixelRatio = 1;

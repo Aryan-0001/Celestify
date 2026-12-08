@@ -250,15 +250,15 @@ void main() {
     await tester.tap(minus);
     await tester.pump();
     expect(scale(), 1);
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < 11; i++) {
       if (tester.widget<IconButton>(plus).onPressed != null) {
         await tester.tap(plus);
         await tester.pump();
       }
     }
-    expect(scale(), 8);
+    expect(scale(), SkyCamera.maxZoom);
     expect(tester.widget<IconButton>(plus).onPressed, isNull);
-    expect(find.text('8×'), findsOneWidget);
+    expect(find.text('${SkyCamera.maxZoom.toInt()}×'), findsOneWidget);
     await tester.tap(reset);
     await tester.pump();
     expect(scale(), 1);
