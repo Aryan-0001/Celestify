@@ -887,9 +887,9 @@ class _SkyScreenState extends State<SkyScreen>
                         ).scale(11),
                         showCrosshair: _aiming && _aimReading != null,
                         selectedId: _selection,
-                        photoLabel: photoCandidates.isEmpty ? null : (view, size) {
+                        photoTransition: photoCandidates.isEmpty ? null : (view, size) {
                           final target = closeUpTarget(view, size);
-                          return target != null && target.$3 >= .53 ? target.$1.id : null;
+                          return target == null ? null : (target.$1.id, target.$3);
                         },
                         light: light,
                       ),
@@ -1863,7 +1863,7 @@ class _SkyChart extends CustomPainter {
     required this.altitudeTextSize,
     required this.showCrosshair,
     required this.selectedId,
-    this.photoLabel,
+    this.photoTransition,
     required this.light,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
@@ -1873,7 +1873,7 @@ class _SkyChart extends CustomPainter {
   final double altitudeTextSize;
   final bool showCrosshair;
   final String? selectedId;
-  final String? Function(SkyCamera, Size)? photoLabel;
+  final (String, double)? Function(SkyCamera, Size)? photoTransition;
   final SkyLight? light;
 
   @override
@@ -1992,7 +1992,7 @@ class _SkyChart extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.15;
 
-    void paintMarker(SkyObject object, Offset anchor) {
+    void paintMarkerRaw(SkyObject object, Offset anchor) {
       final symbol = SkySymbol.of(object);
       final extent = radius(object);
       final closeUp = object.id == detailId;
@@ -2045,6 +2045,25 @@ class _SkyChart extends CustomPainter {
       }
     }
 
+    final transition = photoTransition?.call(view, size);
+    double markerOpacity(SkyObject object) =>
+        transition?.$1 == object.id ? 1 - transition!.$2 : 1;
+
+    void paintMarker(SkyObject object, Offset anchor) {
+      final opacity = markerOpacity(object);
+      if (opacity <= 0) return;
+      if (opacity >= 1) {
+        paintMarkerRaw(object, anchor);
+        return;
+      }
+      canvas.saveLayer(
+        Rect.fromCircle(center: anchor, radius: radius(object) + 6),
+        Paint()..color = Color.fromARGB((opacity * 255).round(), 255, 255, 255),
+      );
+      paintMarkerRaw(object, anchor);
+      canvas.restore();
+    }
+
     // Paint close-ups after other symbols so smaller marks cannot hide them.
     for (final (object, anchor) in projected.where(
       (entry) => isStar(entry.$1),
@@ -2086,7 +2105,7 @@ class _SkyChart extends CustomPainter {
           anchor,
           math.max(8.5, radius(object) + 1.5),
           Paint()
-            ..color = const Color(0xff80f2ed)
+            ..color = const Color(0xff80f2ed).withAlpha((markerOpacity(object) * 255).round())
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.4,
         );
@@ -2112,7 +2131,8 @@ class _SkyChart extends CustomPainter {
     final text = <String, TextPainter>{};
     final radii = <String, double>{};
     final requests = <SkyLabelRequest>[];
-    final coveredLabel = photoLabel?.call(view, size);
+    final coveredLabel = transition != null && transition.$2 >= .53
+        ? transition.$1 : null;
     for (final (object, anchor, symbol, selected) in labels) {
       if (object.id == coveredLabel) continue;
       final painter = labelText.painter(
@@ -2195,7 +2215,7 @@ class _SkyChart extends CustomPainter {
   bool shouldRepaint(covariant _SkyChart oldDelegate) =>
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
-      oldDelegate.photoLabel != photoLabel ||
+      oldDelegate.photoTransition != photoTransition ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||
       oldDelegate.showCrosshair != showCrosshair ||
       oldDelegate.light != light;
