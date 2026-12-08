@@ -229,16 +229,14 @@ class SkyCreditedPhoto extends StatelessWidget {
     required this.asset,
     required this.subject,
     this.archival = false,
-    this.onMap = false,
   });
   final String asset, subject;
-  final bool archival, onMap;
+  final bool archival;
 
   @override
   Widget build(BuildContext context) {
     final credit = Text(
       '${archival ? 'Archival photo' : 'Photo'}: $skyPhotoCredit',
-      textAlign: onMap ? TextAlign.center : TextAlign.start,
       style: Theme.of(context).textTheme.labelMedium,
     );
     final photo = Image.asset(
@@ -249,25 +247,17 @@ class SkyCreditedPhoto extends StatelessWidget {
     );
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: onMap
-          ? CrossAxisAlignment.stretch
-          : CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (onMap)
-          Expanded(child: photo)
-        else
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 330),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: photo,
-            ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 330),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: photo,
           ),
+        ),
         Padding(
-          padding: EdgeInsets.symmetric(
-            vertical: onMap ? 3 : 6,
-            horizontal: onMap ? 4 : 0,
-          ),
+          padding: const EdgeInsets.symmetric(vertical: 6),
           child: credit,
         ),
       ],

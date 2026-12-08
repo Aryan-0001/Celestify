@@ -49,7 +49,7 @@ enum SkySymbol {
       'Planetary nebula' => planetaryNebula,
       'Emission nebula' || 'H II region' => emissionNebula,
       'Supernova remnant' => remnant,
-      'Nebula' || 'Cluster with nebula' => nebula,
+      'Nebula' || 'Dark nebula' || 'Cluster with nebula' => nebula,
       _ => otherDeepSky,
     };
   }

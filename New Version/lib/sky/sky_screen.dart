@@ -15,6 +15,7 @@ import 'observing_window.dart';
 import 'sky_camera.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
+import 'sky_photo_overlay.dart';
 import 'sky_profile_catalog.dart';
 import 'sky_profile_sheet.dart';
 import 'sky_map_gestures.dart';
@@ -786,44 +787,55 @@ class _SkyScreenState extends State<SkyScreen>
       .map((object) => (object, frame.direction(object)))
       .toList(growable: false);
 
-    Widget closeUpPhoto(Size size) => ValueListenableBuilder(
-      valueListenable: _view,
-      builder: (_, camera, _) {
-        if (camera.zoom < SkyCamera.detailZoom * 2 || size.shortestSide < 180) {
-          return const SizedBox.shrink();
-        }
-        final center = size.center(Offset.zero);
-        final limit = size.shortestSide * .19;
-        for (final (target, direction) in photoCandidates) {
-          final anchor = camera.project(direction, size);
-          if (anchor == null || (anchor - center).distance > limit) continue;
-          final side = size.shortestSide * .57;
-          return Stack(
-            children: [
-              Positioned(
-                left: anchor.dx - side / 2,
-                top: anchor.dy - side / 2,
-                width: side,
-                height: side,
-                child: Material(
-                  color: const Color(0xec10131f),
-                  borderRadius: BorderRadius.circular(14),
-                  clipBehavior: Clip.antiAlias,
-                  child: SkyCreditedPhoto(
-                    key: ValueKey('map-photo-${target.id}'),
-                    asset: skyPhotoAsset(target.id, _photoAssets)!,
-                    subject: target.name,
-                    archival: target.isPlanetary,
-                    onMap: true,
+    (SkyObject, Offset, double)? closeUpTarget(SkyCamera camera, Size size) {
+      if (camera.zoom <= 11.5 || size.shortestSide < 180) return null;
+      final center = size.center(Offset.zero);
+      for (final (target, direction) in photoCandidates) {
+        final anchor = camera.project(direction, size);
+        if (anchor == null) continue;
+        final mix = skyPhotoMix(camera.zoom,
+            (anchor - center).distance / size.shortestSide);
+        if (mix > 0) return (target, anchor, mix);
+      }
+      return null;
+    }
+
+    Widget closeUpPhoto(Size size, bool expanded) {
+      final insetTop = expanded
+          ? math.min(size.height * .32, safe.top + kToolbarHeight + 57)
+          : 46.0;
+      final insetBottom = expanded
+          ? math.min(size.height * .34, safe.bottom + 102)
+          : 28.0;
+      final bounds = Rect.fromLTRB(
+        (expanded ? safe.left : 0) + 10,
+        insetTop,
+        size.width - (expanded ? safe.right : 0) - 10,
+        size.height - insetBottom,
+      );
+      return ValueListenableBuilder(
+        valueListenable: _view,
+        builder: (context, camera, _) {
+          final target = closeUpTarget(camera, size);
+          return AnimatedSwitcher(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero : const Duration(milliseconds: 180),
+            child: target == null
+                ? const SizedBox.expand()
+                : SkyPhotoOverlay(
+                    key: ValueKey('map-photo-${target.$1.id}'),
+                    asset: skyPhotoAsset(target.$1.id, _photoAssets)!,
+                    subject: target.$1.name,
+                    archival: target.$1.isPlanetary,
+                    bounds: bounds,
+                    anchor: target.$2,
+                    zoom: camera.zoom,
+                    mix: target.$3,
                   ),
-                ),
-              ),
-            ],
           );
-        }
-        return const SizedBox.shrink();
-      },
-    );
+        },
+      );
+    }
 
     Widget skyMap(Size canvasSize, {bool expanded = false}) =>
         SizedBox.fromSize(
@@ -875,6 +887,10 @@ class _SkyScreenState extends State<SkyScreen>
                         ).scale(11),
                         showCrosshair: _aiming && _aimReading != null,
                         selectedId: _selection,
+                        photoLabel: photoCandidates.isEmpty ? null : (view, size) {
+                          final target = closeUpTarget(view, size);
+                          return target != null && target.$3 >= .53 ? target.$1.id : null;
+                        },
                         light: light,
                       ),
                       child: const SizedBox.expand(),
@@ -882,7 +898,7 @@ class _SkyScreenState extends State<SkyScreen>
                   ),
                 ),
                 if (photoCandidates.isNotEmpty)
-                  IgnorePointer(child: closeUpPhoto(canvasSize)),
+                  IgnorePointer(child: closeUpPhoto(canvasSize, expanded)),
                 if (!expanded)
                   Positioned(
                     bottom: 6,
@@ -1847,6 +1863,7 @@ class _SkyChart extends CustomPainter {
     required this.altitudeTextSize,
     required this.showCrosshair,
     required this.selectedId,
+    this.photoLabel,
     required this.light,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
@@ -1856,6 +1873,7 @@ class _SkyChart extends CustomPainter {
   final double altitudeTextSize;
   final bool showCrosshair;
   final String? selectedId;
+  final String? Function(SkyCamera, Size)? photoLabel;
   final SkyLight? light;
 
   @override
@@ -2094,7 +2112,9 @@ class _SkyChart extends CustomPainter {
     final text = <String, TextPainter>{};
     final radii = <String, double>{};
     final requests = <SkyLabelRequest>[];
+    final coveredLabel = photoLabel?.call(view, size);
     for (final (object, anchor, symbol, selected) in labels) {
+      if (object.id == coveredLabel) continue;
       final painter = labelText.painter(
         object.name,
         selected,
@@ -2175,6 +2195,7 @@ class _SkyChart extends CustomPainter {
   bool shouldRepaint(covariant _SkyChart oldDelegate) =>
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
+      oldDelegate.photoLabel != photoLabel ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||
       oldDelegate.showCrosshair != showCrosshair ||
       oldDelegate.light != light;
