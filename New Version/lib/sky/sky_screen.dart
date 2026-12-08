@@ -782,22 +782,27 @@ class _SkyScreenState extends State<SkyScreen>
                   const IgnorePointer(
                     child: Center(child: Icon(Icons.add, size: 32)),
                   ),
-                if (!expanded || !_aiming)
-                  Positioned(
-                    top: expanded ? safe.top + kToolbarHeight + 6 : 6,
-                    right: expanded ? safe.right + 7 : 7,
-                    child: Material(
-                      color: const Color(0xdd15162a),
-                      borderRadius: BorderRadius.circular(10),
-                      child: expanded
-                          ? _SkyZoomToolbar(controller: _view)
-                          : IconButton(
-                              tooltip: 'Expand sky map',
-                              onPressed: _toggleExpandedMap,
-                              icon: const Icon(Icons.fullscreen),
-                            ),
+                Positioned(
+                  top: expanded ? safe.top + kToolbarHeight + 6 : 6,
+                  right: expanded ? safe.right + 7 : 7,
+                  child: Material(
+                    color: const Color(0xdd15162a),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (expanded || _aiming)
+                          _SkyZoomToolbar(controller: _view, canReset: !_aiming),
+                        if (!expanded)
+                          IconButton(
+                            tooltip: 'Expand sky map',
+                            onPressed: _toggleExpandedMap,
+                            icon: const Icon(Icons.fullscreen),
+                          ),
+                      ],
                     ),
                   ),
+                ),
                 if (!expanded)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -1305,8 +1310,9 @@ class _NearbyAction extends StatelessWidget {
 }
 
 class _SkyZoomToolbar extends StatelessWidget {
-  const _SkyZoomToolbar({required this.controller});
+  const _SkyZoomToolbar({required this.controller, this.canReset = true});
   final ValueNotifier<SkyCamera> controller;
+  final bool canReset;
 
   @override
   Widget build(BuildContext context) {
@@ -1330,8 +1336,9 @@ class _SkyZoomToolbar extends StatelessWidget {
               style: targetStyle,
               onPressed: zoom <= SkyCamera.minZoom
                   ? null
-                  : () =>
-                        controller.value = camera.withZoom(zoom / _mapZoomStep),
+                  : () => controller.value = controller.value.withZoom(
+                      controller.value.zoom / _mapZoomStep,
+                    ),
               icon: const Icon(Icons.remove),
             ),
             Text(
@@ -1346,18 +1353,20 @@ class _SkyZoomToolbar extends StatelessWidget {
               style: targetStyle,
               onPressed: zoom >= SkyCamera.maxZoom
                   ? null
-                  : () =>
-                        controller.value = camera.withZoom(zoom * _mapZoomStep),
+                  : () => controller.value = controller.value.withZoom(
+                      controller.value.zoom * _mapZoomStep,
+                    ),
               icon: const Icon(Icons.add),
             ),
-            IconButton(
-              tooltip: 'Reset map zoom',
-              style: targetStyle,
-              onPressed: identical(camera, SkyCamera.home)
-                  ? null
-                  : () => controller.value = SkyCamera.home,
-              icon: const Icon(Icons.center_focus_strong),
-            ),
+            if (canReset)
+              IconButton(
+                tooltip: 'Reset map zoom',
+                style: targetStyle,
+                onPressed: identical(camera, SkyCamera.home)
+                    ? null
+                    : () => controller.value = SkyCamera.home,
+                icon: const Icon(Icons.center_focus_strong),
+              ),
           ],
         );
       },

@@ -425,6 +425,73 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final (name, size, expanded) in [
+    ('full-screen portrait', const Size(360, 640), true),
+    ('full-screen landscape', const Size(640, 360), true),
+    ('compact chart', const Size(360, 640), false),
+  ]) {
+    testWidgets('compass zoom follows the phone in $name', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final device = _FakeSkyDevice();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            startExpanded: expanded,
+            device: device,
+            observerStore: _MemoryObserverStore(),
+            catalogBundle: _TestCatalogs(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Follow phone compass'));
+      await tester.pumpAndSettle();
+      final plus = find.byTooltip('Zoom in');
+      final minus = find.byTooltip('Zoom out');
+      await tester.ensureVisible(plus);
+      await tester.pumpAndSettle();
+      expect(plus.hitTestable(), findsOneWidget);
+      expect(minus.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Reset map zoom'), findsNothing);
+
+      final camera = _camera(tester);
+      device.pointing.add((
+        azimuth: 90,
+        altitude: 0,
+        reliable: true,
+        screenUp: const SkyDirection(0, 0, 1),
+      ));
+      await tester.pumpAndSettle();
+      final first = camera.value;
+      await tester.tap(plus);
+      await tester.pumpAndSettle();
+      expect(camera.value.zoom, greaterThan(first.zoom));
+      expect(camera.value.forward, first.forward);
+      expect(camera.value.up, first.up);
+
+      final zoomed = camera.value.zoom;
+      device.pointing.add((
+        azimuth: 180,
+        altitude: 0,
+        reliable: true,
+        screenUp: const SkyDirection(0, 0, 1),
+      ));
+      await tester.pumpAndSettle();
+      expect(camera.value.zoom, zoomed);
+      expect(camera.value.forward.y, closeTo(-1, 1e-6));
+      await tester.tap(minus);
+      await tester.pumpAndSettle();
+      expect(camera.value.zoom, closeTo(first.zoom, 1e-9));
+      expect(camera.value.forward.y, closeTo(-1, 1e-6));
+      expect(device.pointing.hasListener, isTrue);
+      expect(find.byTooltip('Stop following phone'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await device.pointing.close();
+    });
+  }
+
   testWidgets('no compass reading returns to manual mode', (tester) async {
     final device = _FakeSkyDevice();
     await tester.pumpWidget(
