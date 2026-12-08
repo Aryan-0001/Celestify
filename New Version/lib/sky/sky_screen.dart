@@ -13,6 +13,7 @@ import 'nearby_sky_objects.dart';
 import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_camera.dart';
+import 'sky_coordinate_grid.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
 import 'sky_photo_overlay.dart';
@@ -70,6 +71,8 @@ class _SkyScreenState extends State<SkyScreen>
   SkyDirection? _closeUpDirection;
   final _labelLayout = SkyLabelLayout();
   final _labelText = _SkyLabelTextCache();
+  final _coordinateGrid = SkyCoordinateGrid();
+  bool _showCoordinateGrid = true;
   late final Ticker _aimTicker = createTicker(_animateAim);
   Duration _lastAimFrame = Duration.zero;
   SkyDirection? _aimTarget;
@@ -529,6 +532,7 @@ class _SkyScreenState extends State<SkyScreen>
     _aimTicker.dispose();
     _view.dispose();
     _labelText.dispose();
+    _coordinateGrid.dispose();
     _pageScroll.dispose();
     super.dispose();
   }
@@ -931,6 +935,8 @@ class _SkyScreenState extends State<SkyScreen>
                         ).scale(11),
                         showCrosshair: _aiming && _aimReading != null,
                         selectedId: _selection,
+                        grid: _showCoordinateGrid ? _coordinateGrid : null,
+                        expanded: expanded,
                         photoTransition: photoCandidates.isEmpty ? null : (view, size) {
                           final target = closeUpTarget(view, size);
                           return target == null ? null : (target.object.id, target.mix);
@@ -963,6 +969,16 @@ class _SkyScreenState extends State<SkyScreen>
                       children: [
                         if (expanded || _aiming)
                           _SkyZoomToolbar(controller: _view, canReset: !_aiming),
+                        IconButton(
+                          tooltip: _showCoordinateGrid
+                              ? 'Hide coordinate grid' : 'Show coordinate grid',
+                          isSelected: _showCoordinateGrid,
+                          onPressed: () => setState(() {
+                            _showCoordinateGrid = !_showCoordinateGrid;
+                          }),
+                          icon: const Icon(Icons.grid_off),
+                          selectedIcon: const Icon(Icons.grid_on),
+                        ),
                         if (!expanded)
                           IconButton(
                             tooltip: 'Expand sky map',
@@ -1910,6 +1926,8 @@ class _SkyChart extends CustomPainter {
     required this.showCrosshair,
     required this.selectedId,
     this.photoTransition,
+    this.grid,
+    this.expanded = false,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
   final ValueNotifier<SkyCamera> camera;
@@ -1919,6 +1937,8 @@ class _SkyChart extends CustomPainter {
   final bool showCrosshair;
   final String? selectedId;
   final (String, double)? Function(SkyCamera, Size)? photoTransition;
+  final SkyCoordinateGrid? grid;
+  final bool expanded;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1962,6 +1982,9 @@ class _SkyChart extends CustomPainter {
       if (showCrosshair)
         Rect.fromCenter(center: bounds.center, width: 28, height: 28),
     ];
+    grid?.paint(canvas, view, size, fixed,
+      fontSize: altitudeTextSize, expanded: expanded,
+    );
     if (horizon.length >= 2) {
       canvas.drawLine(
         horizon.first,
@@ -2250,6 +2273,8 @@ class _SkyChart extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
       oldDelegate.photoTransition != photoTransition ||
+      oldDelegate.grid != grid ||
+      oldDelegate.expanded != expanded ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||
       oldDelegate.showCrosshair != showCrosshair;
 }

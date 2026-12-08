@@ -37,6 +37,11 @@ void main() {
     )));
     await tester.pumpAndSettle();
     expect(find.text('Daylight · Chart view'), findsOneWidget);
+    final grid = find.byTooltip('Hide coordinate grid');
+    expect(grid, findsOneWidget);
+    await tester.tap(grid);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show coordinate grid'), findsOneWidget);
     final plot = tester.widget<CustomPaint>(
       find.byKey(const ValueKey('sky-map-canvas')),
     );
