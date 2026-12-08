@@ -89,6 +89,19 @@ class _SkyScreenState extends State<SkyScreen>
   Set<String> _photoAssets = const {};
   bool _profileOpen = false;
 
+  ModalRoute<dynamic>? _skyRoute;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _skyRoute = ModalRoute.of(context);
+  }
+
+  // A delayed route result can arrive while this element is being removed.
+  // Use the route captured while active rather than a new inherited lookup.
+  bool get _skyRouteIsCurrent => mounted && (_skyRoute?.isCurrent ?? true);
+
+
   Future<void> _loadPhotoIndex() async {
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
@@ -102,26 +115,38 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   Future<void> _openProfile(SkyObject object) async {
-    if (!mounted || _profileOpen) return;
+    if (!_skyRouteIsCurrent || _profileOpen || _activeSearch != null) return;
     _profileOpen = true;
     final frame = SkyFrame(_mapTime, _lat, _lon);
     final position = skyRegionKind(object.id) == null ? frame.position(object) : null;
     try {
+      Future<Object?>? sheetRemoved;
       final closeUp = await showModalBottomSheet<bool>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
         constraints: const BoxConstraints(maxWidth: 620),
-        builder: (context) => SkyProfileSheet(
-          object: object,
-          frame: frame,
-          paused: _previewBase != null,
-          photoAsset: skyPhotoAsset(object.id, _photoAssets),
-          onCloseUp: position == null ? null : () => Navigator.pop(context, true),
-        ),
+        builder: (context) {
+          final sheet = ModalRoute.of(context);
+          sheetRemoved ??= sheet?.completed;
+          return SkyProfileSheet(
+            object: object,
+            frame: frame,
+            paused: _previewBase != null,
+            photoAsset: skyPhotoAsset(object.id, _photoAssets),
+            onCloseUp: position == null ? null : () {
+              if (sheet?.isCurrent == true) {
+                Navigator.pop(context, true);
+              }
+            },
+          );
+        },
       );
-      if (closeUp == true && mounted && position != null) {
+      // A pop result arrives while the sheet is still in the overlay. Do not
+      // replace the chart tree (and its inherited dependencies) mid-dismissal.
+      await sheetRemoved;
+      if (closeUp == true && _skyRouteIsCurrent && position != null) {
         final current = SkyFrame(_mapTime, _lat, _lon);
         final target = object.isPlanetary
             ? current.solarSystem().where((o) => o.id == object.id).firstOrNull
@@ -142,6 +167,7 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   void _tapObject(SkyObject object) {
+    if (!_skyRouteIsCurrent || _profileOpen || _activeSearch != null) return;
     setState(() => _selection = object.id);
     unawaited(_openProfile(object));
   }
@@ -615,6 +641,7 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   Future<void> _search(List<SkyObject> bodies) async {
+    if (!_skyRouteIsCurrent || _activeSearch != null || _profileOpen) return;
     final request = ++_searchRequest;
     final delegate = _ObjectSearch(_catalogSearch, bodies, _searchSky());
     _activeSearch = delegate;
@@ -623,10 +650,11 @@ class _SkyScreenState extends State<SkyScreen>
         context: context,
         delegate: delegate,
       );
-      if (!mounted || selected == null) return;
+      await delegate.routeCompleted;
+      if (!_skyRouteIsCurrent || selected == null) return;
       if (skyRegionKind(selected.id) != null) {
-        await delegate.routeCompleted;
-        if (mounted) unawaited(_openProfile(selected));
+        _activeSearch = null;
+        unawaited(_openProfile(selected));
         return;
       }
       setState(() => _selection = selected.id);

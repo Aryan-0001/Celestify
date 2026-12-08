@@ -1187,6 +1187,55 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
 
+  testWidgets('compact chart waits until the photo sheet is removed before expanding', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final deeprows = (jsonDecode(File('assets/sky_deep_sky.json').readAsStringSync()) as List)
+        .where((row) => row[0] == 'NGC1976').toList();
+    await tester.pumpWidget(MaterialApp(home: SkyScreen(
+      clock: () => DateTime.utc(2026, 12, 8),
+      observerStore: _MemoryObserverStore(),
+      catalogBundle: _TestCatalogs(deep: jsonEncode(deeprows)),
+    )));
+    await tester.pumpAndSettle();
+
+    final open = tester.widget<IconButton>(find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Search sky objects',
+    )).onPressed!;
+    open();
+    open(); // Two quick activations must not push overlapping searches.
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'M42');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Great Orion Nebula'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Object details'));
+    await tester.pumpAndSettle();
+    final closeUp = find.text('Close-up on map');
+    final scrollable = find.descendant(
+      of: find.byType(BottomSheet), matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(closeUp, 140, scrollable: scrollable.first);
+    await tester.tap(closeUp);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byTooltip('Exit expanded sky map', skipOffstage: false), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(720, 390));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Exit expanded sky map'), findsOneWidget);
+    expect(_camera(tester).value.zoom, SkyCamera.maxZoom);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('Exit expanded sky map'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Expand sky map'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('nearby choice selects distinct stars without moving the map', (
     tester,
   ) async {

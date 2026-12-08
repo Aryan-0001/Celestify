@@ -6,12 +6,17 @@ import 'sky/observer_location.dart';
 import 'sky/sky_screen.dart';
 import 'sky/tonight.dart';
 import 'stacking/stacking_screen.dart';
+import 'ui/celestify_recovery.dart';
 import 'ui/celestify_theme.dart';
 
-void main() => runApp(const CelestifyFeaturesApp());
+void main() => runApp(CelestifyRecoveryHost(
+  buildApp: (observer) => CelestifyFeaturesApp(recoveryObserver: observer),
+));
 
 class CelestifyFeaturesApp extends StatelessWidget {
-  const CelestifyFeaturesApp({super.key});
+  const CelestifyFeaturesApp({super.key, this.recoveryObserver});
+
+  final NavigatorObserver? recoveryObserver;
 
   @override
   Widget build(BuildContext context) {
@@ -19,6 +24,7 @@ class CelestifyFeaturesApp extends StatelessWidget {
       title: 'Celestify',
       debugShowCheckedModeBanner: false,
       theme: celestifyTheme(),
+      navigatorObservers: [if (recoveryObserver != null) recoveryObserver!],
       routes: {
         '/': (_) => const CelestifyHome(),
         '/sky': (context) {
