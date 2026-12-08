@@ -95,9 +95,10 @@ void main() {
     );
     await _pageReach(tester, layer, 100);
     await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(layer).selected, isTrue);
     await tester.tap(layer);
     await tester.pumpAndSettle();
-    expect(tester.widget<FilterChip>(layer).selected, isTrue);
+    expect(tester.widget<FilterChip>(layer).selected, isFalse);
     final magnitude = find.byType(Slider);
     await tester.ensureVisible(magnitude);
     await tester.pumpAndSettle();

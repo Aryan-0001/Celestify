@@ -61,6 +61,11 @@ The map updates once a second
 using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
+Sky labels plotted stars, bright deep-sky objects, and Solar System bodies
+by default. In crowded fields it prioritizes readable labels; zoom in or
+search for any catalog entry. Stars are dots, galaxies are ovals, and nebular
+objects are highlighted with irregular symbols whose colors indicate their
+catalog class, not their measured shape, size, or color.
 The Sun, Moon, and all seven other major planets are calculated separately.
 Drag inside the map to look in any direction at 1×. Manual drags keep the
 horizon level, and resetting the view centers the horizon facing north. Looking

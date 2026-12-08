@@ -527,6 +527,57 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'unselected stars, galaxies and nebulae have tappable labels by default',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final time = DateTime.utc(2026, 12, 4);
+      final meridian = SkyFrame(time, 28.6139, 77.209).sidereal;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            clock: () => time,
+            observerStore: _MemoryObserverStore(),
+            catalogBundle: _TestCatalogs(
+              stars: jsonEncode([
+                [1, 'Example Star', '', meridian - 23, 10, 2],
+              ]),
+              deep: jsonEncode([
+                ['NGC1', 'Example Galaxy', '', meridian + 22, 10, 8, 'Galaxy'],
+                ['NGC2', 'Example Nebula', '', meridian, 16, 7, 'H II region'],
+              ]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final chart = find.byKey(const ValueKey('sky-map-canvas'));
+      final dynamic painter = tester.widget<CustomPaint>(chart).painter;
+      final layout = painter.labelLayout as SkyLabelLayout;
+      final entries = painter.points as List<(SkyObject, SkyDirection)>;
+      final nebula = entries.singleWhere((entry) => entry.$1.id == 'ngc-NGC2');
+      final camera = _camera(tester);
+      camera.value = camera.value.lookLevel(nebula.$2);
+      await tester.pumpAndSettle();
+      final size = tester.getSize(chart);
+      final hitPoints = <String, Offset>{};
+      for (var y = 4.0; y < size.height - 4; y += 2) {
+        for (var x = 4.0; x < size.width - 4; x += 2) {
+          final point = Offset(x, y);
+          final id = layout.hit(point);
+          if (id != null) hitPoints[id] = point;
+        }
+      }
+      expect(hitPoints.keys, containsAll(['hyg-1', 'ngc-NGC1', 'ngc-NGC2']));
+      await tester.tapAt(tester.getTopLeft(chart) + hitPoints['ngc-NGC1']!);
+      await tester.pumpAndSettle();
+      expect(find.text('Example Galaxy'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('tap a displaced planet label instead of the nearby marker', (
     tester,
   ) async {
@@ -769,10 +820,10 @@ void main() {
     final layer = find.text('Plot brighter deep-sky objects');
     await tester.tap(layer);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 3);
+    expect(visibleCount(), initial + 1);
     tester.widget<Slider>(slider).onChanged!(2);
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 1);
+    expect(visibleCount(), initial - 1);
 
     await tester.tap(find.byTooltip('Search sky objects'));
     await tester.pumpAndSettle();
@@ -780,7 +831,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Faint test star'));
     await tester.pumpAndSettle();
-    expect(visibleCount(), initial + 2);
+    expect(visibleCount(), initial);
     expect(find.text('Faint test star'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });

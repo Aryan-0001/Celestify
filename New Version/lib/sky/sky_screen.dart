@@ -16,6 +16,7 @@ import 'sky_label_layout.dart';
 import 'sky_math.dart';
 import 'sky_map_gestures.dart';
 import 'sky_search_index.dart';
+import 'sky_symbols.dart';
 import 'tonight.dart';
 import 'tonight_dialog.dart';
 
@@ -51,6 +52,7 @@ class _SkyScreenState extends State<SkyScreen>
   final _pageScroll = ScrollController();
   final _chartKey = GlobalKey();
   final _labelLayout = SkyLabelLayout();
+  final _labelText = _SkyLabelTextCache();
   late final Ticker _aimTicker = createTicker(_animateAim);
   Duration _lastAimFrame = Duration.zero;
   SkyDirection? _aimTarget;
@@ -63,7 +65,7 @@ class _SkyScreenState extends State<SkyScreen>
   List<SkyObject> _stars = const [];
   int _deepSkyCount = 0;
   List<SkyObject> _brightDeepSky = const [];
-  bool _showDeepSky = false;
+  bool _showDeepSky = true;
   Map<String, SkyObject> _catalogById = const {};
   SkySearchIndex _catalogSearch = SkySearchIndex(const []);
   String? _selection;
@@ -377,6 +379,7 @@ class _SkyScreenState extends State<SkyScreen>
     unawaited(_aimStream?.cancel());
     _aimTicker.dispose();
     _view.dispose();
+    _labelText.dispose();
     _pageScroll.dispose();
     super.dispose();
   }
@@ -400,7 +403,11 @@ class _SkyScreenState extends State<SkyScreen>
       setState(() {
         _stars = decoded;
         _deepSkyCount = deep.length;
-        _brightDeepSky = deep.where((object) => object.magnitude <= 9).toList();
+        _brightDeepSky = deep.where((object) => object.magnitude <= 9).toList()
+          ..sort((a, b) {
+            final brightness = a.magnitude.compareTo(b.magnitude);
+            return brightness != 0 ? brightness : a.id.compareTo(b.id);
+          });
         _catalogSearch = search;
         _catalogById = {
           for (final object in [...decoded, ...deep]) object.id: object,
@@ -808,6 +815,7 @@ class _SkyScreenState extends State<SkyScreen>
                                   points: directions,
                                   camera: _view,
                                   labelLayout: _labelLayout,
+                                  labelText: _labelText,
                                   selectedId: _selection,
                                   light: light,
                                 ),
@@ -1440,12 +1448,14 @@ class _SkyChart extends CustomPainter {
     required this.points,
     required this.camera,
     required this.labelLayout,
+    required this.labelText,
     required this.selectedId,
     required this.light,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
   final ValueNotifier<SkyCamera> camera;
   final SkyLabelLayout labelLayout;
+  final _SkyLabelTextCache labelText;
   final String? selectedId;
   final SkyLight? light;
 
@@ -1489,6 +1499,7 @@ class _SkyChart extends CustomPainter {
         Paint()..color = const Color(0xff241d30),
       );
     }
+    final fixed = <Rect>[];
     if (horizon.length >= 2) {
       canvas.drawLine(
         horizon.first,
@@ -1499,13 +1510,11 @@ class _SkyChart extends CustomPainter {
       );
       final center = Offset.lerp(horizon.first, horizon.last, .5)!;
       final label = bounds.deflate(25).contains(center + const Offset(0, -11));
-      if (label)
-        _fixedLabel(
-          canvas,
-          'Horizon',
-          center + const Offset(0, -11),
-          small: true,
+      if (label) {
+        fixed.add(
+          _fixedLabel(canvas, 'Horizon', center + const Offset(0, -11)),
         );
+      }
     }
     const compass = [
       ('N', SkyDirection(0, 1, 0)),
@@ -1515,11 +1524,10 @@ class _SkyChart extends CustomPainter {
       ('Zenith', SkyDirection(0, 0, 1)),
       ('Nadir', SkyDirection(0, 0, -1)),
     ];
-    final fixed = <Rect>[];
     for (final (name, direction) in compass) {
       final p = view.project(direction, size);
       if (p != null && bounds.deflate(16).contains(p)) {
-        fixed.add(_fixedLabel(canvas, name, p, small: true));
+        fixed.add(_fixedLabel(canvas, name, p));
       }
     }
     final projected = <(SkyObject, Offset)>[];
@@ -1528,7 +1536,13 @@ class _SkyChart extends CustomPainter {
         projected.add((object, pixel));
       }
     }
-    final labels = <(SkyObject, Offset, bool)>[];
+    final labelBounds = bounds.deflate(4);
+    final labels = <(SkyObject, Offset, SkySymbol, bool)>[];
+    final stars = <(SkyObject, Offset, SkySymbol, bool)>[];
+    final galaxies = <(SkyObject, Offset, SkySymbol, bool)>[];
+    final nebulae = <(SkyObject, Offset, SkySymbol, bool)>[];
+    final other = <(SkyObject, Offset, SkySymbol, bool)>[];
+    final quota = (size.width * size.height / 1100).round().clamp(16, 100);
     final starPaint = Paint();
     // Stars first; solar-system symbols must stay visible above dense stars.
     for (final item in projected.where(
@@ -1541,19 +1555,32 @@ class _SkyChart extends CustomPainter {
         const Color(0xffe2ecff),
         brightness.toDouble(),
       )!;
+      final p = item.$2;
       canvas.drawCircle(
-        item.$2,
+        p,
         (2.4 - star.magnitude * .27).clamp(.65, 3.0).toDouble(),
         starPaint,
       );
+      if (star.id != selectedId &&
+          stars.length < quota &&
+          labelBounds.contains(p)) {
+        stars.add((star, p, SkySymbol.star, false));
+      }
     }
-    final deep = Paint()
-      ..color = const Color(0xff8ab8e5)
+    final fill = Paint();
+    final outline = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    for (final item in projected.where((entry) => entry.$1.isDeepSky)) {
-      final p = item.$2;
-      canvas.drawRect(Rect.fromCenter(center: p, width: 5, height: 5), deep);
+      ..strokeWidth = 1.15;
+    for (final (object, p) in projected.where((entry) => entry.$1.isDeepSky)) {
+      final symbol = SkySymbol.of(object);
+      symbol.paintDeepSky(canvas, p, fill, outline);
+      if (object.id == selectedId || !labelBounds.contains(p)) continue;
+      final group = symbol == SkySymbol.galaxy
+          ? galaxies
+          : symbol.isNebular
+          ? nebulae
+          : other;
+      if (group.length < quota) group.add((object, p, symbol, false));
     }
     for (final item in projected.where((entry) => entry.$1.isPlanetary)) {
       final body = item.$1;
@@ -1562,7 +1589,9 @@ class _SkyChart extends CustomPainter {
           ? const Color(0xffc7e3f8)
           : const Color(0xffffc16b);
       canvas.drawCircle(p, 3.4, starPaint);
-      if (body.id != selectedId) labels.add((body, p, false));
+      if (body.id != selectedId && labelBounds.contains(p)) {
+        labels.add((body, p, SkySymbol.solarSystem, false));
+      }
     }
     for (final item in projected) {
       if (item.$1.id != selectedId) continue;
@@ -1575,100 +1604,131 @@ class _SkyChart extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4,
       );
-      labels.add((item.$1, p, true));
+      labels.add((item.$1, p, SkySymbol.of(item.$1), true));
       break;
     }
-    final labelBounds = bounds.deflate(4);
+    // Reserve room for each category so a bright star field cannot hide
+    // all galaxy and nebula names. The source catalogs are magnitude ordered.
+    final groups = [stars, galaxies, stars, nebulae, stars, other];
+    for (var row = 0; row < quota && labels.length < quota; row++) {
+      for (
+        var group = 0;
+        group < groups.length && labels.length < quota;
+        group++
+      ) {
+        final index = group.isEven ? row * 3 + group ~/ 2 : row;
+        final entries = groups[group];
+        if (index < entries.length) labels.add(entries[index]);
+      }
+    }
     final text = <String, TextPainter>{};
-    try {
-      final requests = <SkyLabelRequest>[];
-      for (final (object, anchor, selected) in labels) {
-        final painter = _text(object.name, small: !selected)
-          ..layout(maxWidth: math.max(0, labelBounds.width));
-        text[object.id] = painter;
-        requests.add((
-          id: object.id,
-          anchor: anchor,
-          textSize: painter.size,
-          selected: selected,
-        ));
-      }
-      final placements = labelLayout.place(
-        bounds: labelBounds,
-        requests: requests,
-        fixedLabels: fixed,
-        markers: [
-          for (final r in requests)
-            Rect.fromCircle(center: r.anchor, radius: r.selected ? 9.5 : 4),
-        ],
+    final radii = <String, double>{};
+    final requests = <SkyLabelRequest>[];
+    for (final (object, anchor, symbol, selected) in labels) {
+      final painter = labelText.painter(
+        object.name,
+        selected,
+        labelBounds.width,
       );
-      for (final r in requests) {
-        final placement = placements[r.id];
-        if (placement == null || !placement.leader) continue;
-        final rect = placement.rect;
-        final edge = Offset(
-          r.anchor.dx.clamp(rect.left, rect.right),
-          r.anchor.dy.clamp(rect.top, rect.bottom),
-        );
-        final delta = edge - r.anchor;
-        final markerRadius = r.selected ? 9.5 : 4.0;
-        if (delta.distance <= markerRadius) continue;
-        final paint = Paint()
-          ..strokeWidth = .8
-          ..color = r.selected
-              ? const Color(0xff80f2ed)
-              : const Color(0xffaebdd3);
-        canvas.drawLine(
-          r.anchor + delta / delta.distance * markerRadius,
-          edge,
-          paint,
-        );
-      }
-      for (final entry in placements.entries) {
-        text[entry.key]!.paint(canvas, entry.value.rect.topLeft);
-      }
-    } finally {
-      for (final painter in text.values) {
-        painter.dispose();
-      }
+      text[object.id] = painter;
+      radii[object.id] = selected ? 9.5 : symbol.labelClearance;
+      requests.add((
+        id: object.id,
+        anchor: anchor,
+        textSize: painter.size,
+        selected: selected,
+      ));
+    }
+    final placements = labelLayout.place(
+      bounds: labelBounds,
+      requests: requests,
+      fixedLabels: fixed,
+      markers: [
+        for (final r in requests)
+          Rect.fromCircle(center: r.anchor, radius: radii[r.id]!),
+      ],
+    );
+    for (final r in requests) {
+      final placement = placements[r.id];
+      if (placement == null || !placement.leader) continue;
+      final rect = placement.rect;
+      final edge = Offset(
+        r.anchor.dx.clamp(rect.left, rect.right),
+        r.anchor.dy.clamp(rect.top, rect.bottom),
+      );
+      final delta = edge - r.anchor;
+      final markerRadius = radii[r.id]!;
+      if (delta.distance <= markerRadius) continue;
+      final paint = Paint()
+        ..strokeWidth = .8
+        ..color = r.selected
+            ? const Color(0xff80f2ed)
+            : const Color(0xffaebdd3);
+      canvas.drawLine(
+        r.anchor + delta / delta.distance * markerRadius,
+        edge,
+        paint,
+      );
+    }
+    for (final entry in placements.entries) {
+      text[entry.key]!.paint(canvas, entry.value.rect.topLeft);
     }
   }
 
-  Rect _fixedLabel(
-    Canvas canvas,
-    String label,
-    Offset at, {
-    bool small = false,
-  }) {
-    final painter = _text(label, small: small)..layout();
+  Rect _fixedLabel(Canvas canvas, String label, Offset at) {
+    final painter = labelText.painter(label, false, 100);
     final rect = Rect.fromCenter(
       center: at,
       width: painter.width,
       height: painter.height,
     );
     painter.paint(canvas, rect.topLeft);
-    painter.dispose();
     return rect;
   }
-
-  TextPainter _text(String label, {required bool small}) => TextPainter(
-    text: TextSpan(
-      text: label,
-      style: TextStyle(
-        color: const Color(0xffe9f1fb),
-        fontSize: small ? 9 : 12,
-        shadows: const [Shadow(color: Color(0xff08111f), blurRadius: 3)],
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-    textDirection: TextDirection.ltr,
-    maxLines: 1,
-    ellipsis: '…',
-  );
 
   @override
   bool shouldRepaint(covariant _SkyChart oldDelegate) =>
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
       oldDelegate.light != light;
+}
+
+/// Keep native paragraphs across drag frames. Include the layout width in
+/// the key and bound the native memory used during long sky tours.
+class _SkyLabelTextCache {
+  final _entries = <(String, bool, double), TextPainter>{};
+
+  TextPainter painter(String label, bool selected, double maxWidth) {
+    final width = math.max(0.0, maxWidth);
+    final key = (label, selected, width);
+    final cached = _entries.remove(key);
+    if (cached != null) {
+      _entries[key] = cached;
+      return cached;
+    }
+    if (_entries.length >= 256) {
+      _entries.remove(_entries.keys.first)!.dispose();
+    }
+    return _entries[key] = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: const Color(0xffe9f1fb),
+          fontSize: selected ? 12 : 9,
+          shadows: const [Shadow(color: Color(0xff08111f), blurRadius: 3)],
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: width);
+  }
+
+  void dispose() {
+    for (final painter in _entries.values) {
+      painter.dispose();
+    }
+    _entries.clear();
+  }
 }
