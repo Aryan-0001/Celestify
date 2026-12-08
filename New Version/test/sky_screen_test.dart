@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,58 @@ import 'package:celestify_features/sky/sky_screen.dart';
 import 'package:celestify_features/sky/tonight_dialog.dart';
 
 void main() {
+  testWidgets('Sky paints true black on both sides of the horizon in daylight', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final noon = DateTime.utc(2026, 12, 8, 6, 30);
+    const size = Size(390, 720);
+    final frame = SkyFrame(noon, 28.6139, 77.209);
+    final rows = <List<dynamic>>[
+      [100, 'Bright fixture', '', wrapDegrees(frame.sidereal + 166), 73.0, 1.0],
+      [101, 'Faint fixture', '', wrapDegrees(frame.sidereal + 197), 65.0, 4.8],
+    ];
+    await tester.pumpWidget(MaterialApp(home: SkyScreen(
+      startExpanded: true,
+      clock: () => noon,
+      observerStore: _MemoryObserverStore(),
+      catalogBundle: _TestCatalogs(stars: jsonEncode(rows)),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Daylight · Chart view'), findsOneWidget);
+    final plot = tester.widget<CustomPaint>(
+      find.byKey(const ValueKey('sky-map-canvas')),
+    );
+    final recorder = ui.PictureRecorder();
+    plot.painter!.paint(Canvas(recorder), size);
+    final stars = rows.map((row) => _camera(tester).value.project(
+      frame.direction(SkyObject.fromHyg(row)), size,
+    )!).toList();
+    final picture = recorder.endRecording();
+    final sampled = await tester.runAsync(() async {
+      final image = await picture.toImage(390, 720);
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+      final locations = [
+        (12, 20), (360, 55), (12, 690), (360, 685),
+        for (final pixel in stars) (pixel.dx.floor(), pixel.dy.floor()),
+      ];
+      final samples = locations
+          .map((p) => bytes.getUint32((p.$2 * 390 + p.$1) * 4)).toList();
+      image.dispose();
+      return samples;
+    });
+    picture.dispose();
+    expect(sampled!.take(4), everyElement(0x000000ff));
+    for (final star in sampled.skip(4)) {
+      expect((star >> 24) & 255, (star >> 16) & 255);
+      expect((star >> 16) & 255, (star >> 8) & 255);
+    }
+    expect(sampled[4] >> 24, greaterThan(sampled[5] >> 24));
+    expect(sampled[5] >> 24, inInclusiveRange(20, 100));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'selected close-up tracks live clock until the user pans or resets',
     (tester) async {
@@ -1087,6 +1140,50 @@ void main() {
     expect(silver, findsNothing);
     expect(orion, findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
+
+  testWidgets('repeated Sky layout changes with a photo keep the route usable', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final when = DateTime.utc(2026, 12, 8, 16);
+    final rows = (jsonDecode(File('assets/sky_deep_sky.json').readAsStringSync()) as List)
+        .where((row) => row[0] == 'NGC891').toList();
+    await tester.pumpWidget(
+      MaterialApp(home: SkyScreen(
+        startExpanded: true,
+        clock: () => when,
+        observerStore: _MemoryObserverStore(),
+        catalogBundle: _TestCatalogs(deep: jsonEncode(rows)),
+      )),
+    );
+    await tester.pumpAndSettle();
+    final camera = _camera(tester);
+    final frame = SkyFrame(when, 28.6139, 77.209);
+    camera.value = camera.value
+        .lookLevel(frame.direction(SkyObject.fromOpenNgc(rows.single as List<dynamic>)))
+        .withZoom(32);
+    final photo = find.byKey(const ValueKey('map-photo-ngc-NGC891'));
+    await tester.pumpAndSettle();
+    expect(photo, findsOneWidget);
+
+    Future<void> changeMode(String tooltip) async {
+      final button = find.byTooltip(tooltip);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(_camera(tester), same(camera));
+      expect(camera.value.zoom, 32);
+    }
+
+    await changeMode('Show Sky controls');
+    for (var i = 0; i < 3; i++) {
+      await changeMode('Expand sky map');
+      await changeMode('Exit expanded sky map');
+    }
     await tester.pumpWidget(const SizedBox());
   }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
 

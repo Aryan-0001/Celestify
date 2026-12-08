@@ -26,6 +26,7 @@ import 'tonight_dialog.dart';
 
 const _mapZoomStep = 1.5;
 const _targetMapZoom = 2.25;
+const _skyOverlayColor = Color(0xec0d0d11);
 
 const _catalogLoadTimeout = Duration(seconds: 10);
 const _catalogAssets = ['assets/sky_stars.json', 'assets/sky_deep_sky.json'];
@@ -58,7 +59,9 @@ class _SkyScreenState extends State<SkyScreen>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _view = ValueNotifier(SkyCamera.home);
   final _pageScroll = ScrollController();
-  final _chartKey = GlobalKey();
+  // Only the chart in the scrollable controls needs ensureVisible. Using
+  // this key in fullscreen too would reparent the whole chart between trees.
+  final _compactChartKey = GlobalKey();
   late bool _expandedMap = widget.startExpanded;
   bool _backToControls = false;
   bool _initialTargetApplied = false;
@@ -267,11 +270,11 @@ class _SkyScreenState extends State<SkyScreen>
         .withZoom(zoom ?? math.max(_targetMapZoom, camera.zoom));
     if (_expandedMap) return;
     // The chart can be outside ListView's cache on a short screen.
-    if (_chartKey.currentContext == null && _pageScroll.hasClients) {
+    if (_compactChartKey.currentContext == null && _pageScroll.hasClients) {
       _pageScroll.jumpTo(0);
       await WidgetsBinding.instance.endOfFrame;
     }
-    final chart = _chartKey.currentContext;
+    final chart = _compactChartKey.currentContext;
     if (chart != null && chart.mounted) {
       await Scrollable.ensureVisible(
         chart,
@@ -778,7 +781,7 @@ class _SkyScreenState extends State<SkyScreen>
         final label = 'View altitude: $altitude°';
         return DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xdd15162a),
+            color: _skyOverlayColor,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Padding(
@@ -852,7 +855,7 @@ class _SkyScreenState extends State<SkyScreen>
 
     Widget skyMap(Size canvasSize, {bool expanded = false}) =>
         SizedBox.fromSize(
-          key: _chartKey,
+          key: expanded ? null : _compactChartKey,
           size: canvasSize,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(expanded ? 0 : 14),
@@ -904,7 +907,6 @@ class _SkyScreenState extends State<SkyScreen>
                           final target = closeUpTarget(view, size);
                           return target == null ? null : (target.object.id, target.mix);
                         },
-                        light: light,
                       ),
                       child: const SizedBox.expand(),
                     ),
@@ -926,7 +928,7 @@ class _SkyScreenState extends State<SkyScreen>
                   top: expanded ? safe.top + kToolbarHeight + 6 : 6,
                   right: expanded ? safe.right + 7 : 7,
                   child: Material(
-                    color: const Color(0xdd15162a),
+                    color: _skyOverlayColor,
                     borderRadius: BorderRadius.circular(10),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -981,7 +983,7 @@ class _SkyScreenState extends State<SkyScreen>
           left: 0,
           right: 0,
           child: Material(
-            color: const Color(0xd9121727),
+            color: _skyOverlayColor,
             child: SafeArea(
               top: false,
               child: Padding(
@@ -996,6 +998,8 @@ class _SkyScreenState extends State<SkyScreen>
                       '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
                       semanticsLabel: 'Sky time $clockText UTC',
                     ),
+                    if (light == SkyLight.daylight)
+                      const Text('Daylight · Chart view'),
                     if (selected != null && selectedPosition != null) ...[
                       Text(
                         '${selected.name} · Alt ${selectedPosition.alt.toStringAsFixed(2)}° · '
@@ -1029,8 +1033,9 @@ class _SkyScreenState extends State<SkyScreen>
 
     final content = Scaffold(
       extendBodyBehindAppBar: _expandedMap,
+      backgroundColor: _expandedMap ? Colors.black : null,
       appBar: AppBar(
-        backgroundColor: _expandedMap ? const Color(0xd9121727) : null,
+        backgroundColor: _expandedMap ? _skyOverlayColor : null,
         surfaceTintColor: _expandedMap ? Colors.transparent : null,
         leading: _expandedMap && _backToControls
             ? IconButton(
@@ -1877,7 +1882,6 @@ class _SkyChart extends CustomPainter {
     required this.showCrosshair,
     required this.selectedId,
     this.photoTransition,
-    required this.light,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
   final ValueNotifier<SkyCamera> camera;
@@ -1887,47 +1891,27 @@ class _SkyChart extends CustomPainter {
   final bool showCrosshair;
   final String? selectedId;
   final (String, double)? Function(SkyCamera, Size)? photoTransition;
-  final SkyLight? light;
 
   @override
   void paint(Canvas canvas, Size size) {
     final view = camera.value;
     final bounds = Offset.zero & size;
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..color = switch (light) {
-          SkyLight.daylight => const Color(0xff254c6c),
-          SkyLight.civilTwilight => const Color(0xff213755),
-          SkyLight.nauticalTwilight => const Color(0xff192943),
-          SkyLight.astronomicalTwilight => const Color(0xff132036),
-          SkyLight.night || null => const Color(0xff0b172a),
-        },
-    );
-    // The horizon divides the perspective view into two half planes.
-    // Tint the below-horizon side, but render its real objects normally.
+    canvas.drawRect(bounds, Paint()..color = Colors.black);
+    // Keep both sides black; the horizon line still defines altitude zero.
     final corners = [
       bounds.topLeft,
       bounds.topRight,
       bounds.bottomRight,
       bounds.bottomLeft,
     ];
-    final ground = <Offset>[], horizon = <Offset>[];
+    final horizon = <Offset>[];
     for (var i = 0; i < corners.length; i++) {
       final a = corners[i], b = corners[(i + 1) % corners.length];
       final ha = view.upAt(a, size), hb = view.upAt(b, size);
-      if (ha < 0) ground.add(a);
       if ((ha < 0) != (hb < 0)) {
         final point = Offset.lerp(a, b, ha / (ha - hb))!;
-        ground.add(point);
         horizon.add(point);
       }
-    }
-    if (ground.length >= 3) {
-      canvas.drawPath(
-        Path()..addPolygon(ground, true),
-        Paint()..color = const Color(0xff241d30),
-      );
     }
     // The live altitude badge and compass crosshair sit above the canvas.
     // Leave them room so a valid chart label is not obscured by the UI.
@@ -1946,8 +1930,8 @@ class _SkyChart extends CustomPainter {
         horizon.first,
         horizon.last,
         Paint()
-          ..color = const Color(0xff8794ad)
-          ..strokeWidth = 1.2,
+          ..color = const Color(0xff5d6672)
+          ..strokeWidth = 1.05,
       );
       final center = Offset.lerp(horizon.first, horizon.last, .5)!;
       final label = bounds.deflate(25).contains(center + const Offset(0, -11));
@@ -2026,10 +2010,10 @@ class _SkyChart extends CustomPainter {
             ? const Color(0xffc7e3f8)
             : const Color(0xffffc16b);
       } else {
-        final brightness = (1 - (object.magnitude + 1) / 9).clamp(.28, 1.0);
+        final brightness = ((6.5 - object.magnitude) / 8).clamp(.075, 1.0);
         color = Color.lerp(
-          const Color(0xff08111f),
-          const Color(0xffe2ecff),
+          const Color(0xff202020),
+          const Color(0xffdedede),
           brightness.toDouble(),
         )!;
       }
@@ -2230,8 +2214,7 @@ class _SkyChart extends CustomPainter {
       oldDelegate.selectedId != selectedId ||
       oldDelegate.photoTransition != photoTransition ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||
-      oldDelegate.showCrosshair != showCrosshair ||
-      oldDelegate.light != light;
+      oldDelegate.showCrosshair != showCrosshair;
 }
 
 /// Keep native paragraphs across drag frames. Include the layout width in
