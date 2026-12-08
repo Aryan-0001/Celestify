@@ -16,6 +16,7 @@ extension on StackBlend {
     StackBlend.darken => 'Darken',
     StackBlend.overlay => 'Overlay',
     StackBlend.average => 'Average',
+    StackBlend.cleanAverage => 'Clean Average',
   };
   String get description => switch (this) {
     StackBlend.lighten => 'Take the brightest value in each color channel.',
@@ -23,6 +24,8 @@ extension on StackBlend {
     StackBlend.overlay =>
       'Apply contrast overlay in the displayed frame order.',
     StackBlend.average => 'Average aligned pixels to reduce noise.',
+    StackBlend.cleanAverage =>
+      'For 3+ similarly exposed frames. Reduce bright one-frame streaks and hot pixels before averaging.',
   };
 }
 
@@ -261,7 +264,9 @@ class _StackingScreenState extends State<StackingScreen> {
                 ),
                 const SizedBox(height: 16),
                 FilledButton.icon(
-                  onPressed: _frames.length < 2 || _busy ? null : _stack,
+                  onPressed: _frames.length < _blend.minimumFrames || _busy
+                      ? null
+                      : _stack,
                   icon: const Icon(Icons.layers_outlined),
                   label: const Text('Align and stack'),
                 ),
@@ -279,24 +284,48 @@ class _StackingScreenState extends State<StackingScreen> {
                 if (result != null) ...[
                   const SizedBox(height: 16),
                   Text(
-                    '${result.used} of ${_frames.length} frames used · '
+                    'Merged ${result.used} of ${_frames.length} frames · '
                     '${result.width} × ${result.height} px',
                     style: theme.textTheme.titleSmall,
                   ),
+                  Text('Reference: ${result.usedFrames.first.name}'),
+                  if (_blend == StackBlend.cleanAverage)
+                    Text(
+                      'Filtered a bright outlier at ${result.filteredBrightPixels} pixels.',
+                    ),
                   if (result.wasResized)
                     const Text(
                       'Large inputs were reduced to the working resolution shown above.',
                     ),
-                  if (result.rejected.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    for (final reason in result.rejected)
-                      Text('Skipped: $reason'),
-                  ],
                   const SizedBox(height: 12),
                   FilledButton.tonalIcon(
                     onPressed: _busy ? null : _save,
                     icon: const Icon(Icons.download),
                     label: const Text('Save stacked PNG'),
+                  ),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 8),
+                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                    title: const Text('Frame details'),
+                    subtitle: const Text(
+                      'All used frames contribute where they overlap.',
+                    ),
+                    children: [
+                      for (final frame in result.usedFrames)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('${frame.number}. ${frame.name}'),
+                          subtitle: Text(
+                            frame.alignment == null
+                                ? 'Used as reference · ${frame.detectedStars} stars detected'
+                                : 'Merged · ${frame.alignment!.matches} stars matched · ${frame.alignment!.rms.toStringAsFixed(2)} px alignment error',
+                          ),
+                        ),
+                      for (final reason in result.rejected)
+                        Text('Skipped: $reason'),
+                    ],
                   ),
                   const SizedBox(height: 12),
                   ClipRRect(

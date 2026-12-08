@@ -5,12 +5,17 @@ import 'package:image/image.dart' as im;
 import '../lib/stacking/star_stacker.dart';
 
 void main(List<String> args) {
-  final count = args.length == 3 ? int.tryParse(args[2]) : null;
+  final clean =
+      args.length == 4 && args.first == 'run' && args.last == '--clean';
+  final count = args.length == 3 || clean ? int.tryParse(args[2]) : null;
+  final blend = clean ? StackBlend.cleanAverage : StackBlend.average;
   if (count == null ||
-      count < 2 ||
+      count < blend.minimumFrames ||
       count > maximumStackFrames ||
       !['make', 'run'].contains(args[0])) {
-    stderr.writeln('Usage: stacking-load {make|run} FOLDER FRAME_COUNT (2–10)');
+    stderr.writeln(
+      'Usage: stacking-load {make|run} FOLDER FRAME_COUNT (2–10) [--clean on run]',
+    );
     exitCode = 2;
     return;
   }
@@ -61,7 +66,7 @@ void main(List<String> args) {
       ),
   ];
   final sw = Stopwatch()..start();
-  final res = stackStarFrames(inputs, StackBlend.average);
+  final res = stackStarFrames(inputs, blend);
   sw.stop();
   if (res.used != maxImages ||
       !res.wasResized ||
@@ -72,6 +77,7 @@ void main(List<String> args) {
   }
   stdout.writeln(
     jsonEncode({
+      'mode': blend.name,
       'inputCount': maxImages,
       'sourceSize': '4000x3000',
       'inputBytes': inputs.fold(0, (s, i) => s + i.bytes.length),

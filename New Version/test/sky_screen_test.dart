@@ -16,6 +16,129 @@ import 'package:celestify_features/sky/sky_screen.dart';
 import 'package:celestify_features/sky/tonight_dialog.dart';
 
 void main() {
+  testWidgets(
+    'expanded map fits portrait and wide screens, preserves camera, and closes with Escape or Back',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SkyScreen(
+                      clock: () => DateTime.utc(2026, 12, 8, 11),
+                      observerStore: _MemoryObserverStore(),
+                      catalogBundle: _TestCatalogs(),
+                    ),
+                  ),
+                ),
+                child: const Text('Open Sky'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Sky'));
+      await tester.pumpAndSettle();
+      final chart = find.byKey(const ValueKey('sky-map-canvas'));
+      final compact = tester.getSize(chart);
+      final camera = _camera(tester);
+      camera.value = camera.value.withZoom(2);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Expand sky map'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(chart).width, greaterThan(compact.width));
+      expect(tester.getSize(chart).height, greaterThan(compact.height));
+      expect(_camera(tester).value.zoom, 2);
+      expect(find.byTooltip('Zoom in'), findsOneWidget);
+      expect(find.byTooltip('Search sky objects'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(900, 410);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(chart).width, 900);
+      expect(tester.getSize(chart).height, greaterThan(270));
+      expect(tester.takeException(), isNull);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Expand sky map'), findsOneWidget);
+      expect(_camera(tester).value.zoom, 2);
+      await tester.tap(find.byTooltip('Expand sky map'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Exit expanded sky map'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Expand sky map'), findsOneWidget);
+      await tester.tap(find.byTooltip('Expand sky map'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Expand sky map'), findsOneWidget);
+      expect(find.text('Open Sky'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Open Sky'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'initial Tonight target waits for the saved observer and opens at its best time',
+    (tester) async {
+      final observer = _DeferredObserverStore();
+      final best = DateTime.utc(2026, 12, 8, 23, 40);
+      final target = SkyObject.fromOpenNgc([
+        1,
+        'Orion Nebula',
+        'M42',
+        83.8187,
+        -5.3897,
+        4,
+        'Nebula',
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            clock: () => DateTime.utc(2026, 12, 8, 11),
+            observerStore: observer,
+            catalogBundle: _TestCatalogs(
+              deep: '[[1,"Orion Nebula","M42",83.8187,-5.3897,4,"Nebula"]]',
+            ),
+            initialTarget: (
+              object: target,
+              start: best,
+              end: best.add(const Duration(hours: 1)),
+              best: best,
+              altitude: 40,
+              moonPenalty: 0,
+              score: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Preview (paused)'), findsNothing);
+      observer.loaded.complete(ObserverLocation.tryCreate(30, 75));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Preview (paused) · 2026-12-08 23:40:00 UTC'),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Open observing planner'), findsOneWidget);
+      expect(_camera(tester).value.zoom, greaterThan(1));
+      await tester.tap(find.text('Live now'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Preview (paused)'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('Tonight opens a winter target at its best time on the map', (
     tester,
   ) async {

@@ -47,6 +47,7 @@ abstract interface class ObserverLocationStore {
 }
 
 class DeviceObserverLocationStore implements ObserverLocationStore {
+  static final instance = DeviceObserverLocationStore();
   static const key = 'celestify.sky.observer.v1';
 
   // Avoid reading stale data when the map is closed during a write and

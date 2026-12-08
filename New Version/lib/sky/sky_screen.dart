@@ -33,6 +33,7 @@ class SkyScreen extends StatefulWidget {
     this.clock,
     this.catalogBundle,
     this.observerStore,
+    this.initialTarget,
     this.device = const AndroidSkyDevice(),
     this.bookmarks = const DeviceTonightBookmarks(),
   });
@@ -40,6 +41,7 @@ class SkyScreen extends StatefulWidget {
   final DateTime Function()? clock;
   final AssetBundle? catalogBundle;
   final ObserverLocationStore? observerStore;
+  final TonightTarget? initialTarget;
   final SkyDevice device;
   final TonightBookmarks bookmarks;
 
@@ -52,6 +54,9 @@ class _SkyScreenState extends State<SkyScreen>
   final _view = ValueNotifier(SkyCamera.home);
   final _pageScroll = ScrollController();
   final _chartKey = GlobalKey();
+  bool _expandedMap = false;
+  bool _initialTargetApplied = false;
+  SkyObject? _targetFallback;
   final _labelLayout = SkyLabelLayout();
   final _labelText = _SkyLabelTextCache();
   late final Ticker _aimTicker = createTicker(_animateAim);
@@ -74,9 +79,8 @@ class _SkyScreenState extends State<SkyScreen>
   bool _loading = true;
   Timer? _clock;
   Timer? _observerDeadline;
-  static final _deviceObserverStore = DeviceObserverLocationStore();
   ObserverLocationStore get _observerStore =>
-      widget.observerStore ?? _deviceObserverStore;
+      widget.observerStore ?? DeviceObserverLocationStore.instance;
   ObserverLocation? _customObserver;
   ObserverLocation get _location =>
       _customObserver ?? ObserverLocation.newDelhi;
@@ -194,6 +198,7 @@ class _SkyScreenState extends State<SkyScreen>
     _view.value = camera
         .lookLevel(SkyDirection.fromHorizon(position))
         .withZoom(math.max(_targetMapZoom, camera.zoom));
+    if (_expandedMap) return;
     // The chart can be outside ListView's cache on a short screen.
     if (_chartKey.currentContext == null && _pageScroll.hasClients) {
       _pageScroll.jumpTo(0);
@@ -283,9 +288,26 @@ class _SkyScreenState extends State<SkyScreen>
       builder: (_) => TonightDialog(plan: plan, bookmarks: widget.bookmarks),
     );
     if (!mounted || selected == null) return;
+    await _applyTonightTarget(selected);
+  }
+
+  void _maybeApplyInitialTarget() {
+    final target = widget.initialTarget;
+    if (_initialTargetApplied ||
+        target == null ||
+        _loading ||
+        _loadingObserver) {
+      return;
+    }
+    _initialTargetApplied = true;
+    unawaited(_applyTonightTarget(target));
+  }
+
+  Future<void> _applyTonightTarget(TonightTarget selected) async {
     if (_aiming) _stopAim();
     setState(() {
       _selection = selected.object.id;
+      _targetFallback = selected.object;
       _previewBase = selected.best;
       _offset = Duration.zero;
     });
@@ -416,6 +438,7 @@ class _SkyScreenState extends State<SkyScreen>
         _loading = false;
         _loadError = null;
       });
+      _maybeApplyInitialTarget();
     } catch (error) {
       if (!mounted || request != _catalogRequest) return;
       // CachingAssetBundle can retain an unresolved or invalid string.
@@ -429,6 +452,7 @@ class _SkyScreenState extends State<SkyScreen>
             ? 'Sky catalogs took too long to load.'
             : 'Sky catalogs could not be loaded.';
       });
+      _maybeApplyInitialTarget();
     }
   }
 
@@ -442,6 +466,7 @@ class _SkyScreenState extends State<SkyScreen>
         _loadingObserver = false;
       });
       _refreshSearchSky();
+      _maybeApplyInitialTarget();
     }
 
     const fallback = 'Saved location unavailable. Using New Delhi.';
@@ -584,6 +609,13 @@ class _SkyScreenState extends State<SkyScreen>
     final colors = Theme.of(context).colorScheme;
     final bodies = frame.solarSystem();
     var target = _catalogById[_selection];
+    final fallback = _targetFallback;
+    if (target == null &&
+        fallback != null &&
+        fallback.id == _selection &&
+        !fallback.isPlanetary) {
+      target = fallback;
+    }
     for (final object in bodies) {
       if (object.id == _selection) {
         target = object;
@@ -598,7 +630,14 @@ class _SkyScreenState extends State<SkyScreen>
       if (_showDeepSky) ..._brightDeepSky,
       if (selected != null &&
           selected.isDeepSky &&
-          (!_showDeepSky || selected.magnitude > 9))
+          (!_showDeepSky ||
+              selected.magnitude > 9 ||
+              !_catalogById.containsKey(selected.id)))
+        selected,
+      if (selected != null &&
+          !selected.isDeepSky &&
+          !selected.isPlanetary &&
+          !_catalogById.containsKey(selected.id))
         selected,
     ];
     final directions = <(SkyObject, SkyDirection)>[];
@@ -625,8 +664,141 @@ class _SkyScreenState extends State<SkyScreen>
       tapTargetSize: MaterialTapTargetSize.padded,
     );
 
-    return Scaffold(
+    Widget skyMap(Size canvasSize, {bool expanded = false}) =>
+        SizedBox.fromSize(
+          key: _chartKey,
+          size: canvasSize,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(expanded ? 0 : 14),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                SkyMapGestures(
+                  camera: _view,
+                  size: canvasSize,
+                  manual: !_aiming,
+                  onTap: (localPosition) {
+                    final labelId = _labelLayout.hit(localPosition);
+                    if (labelId != null &&
+                        directions.any((entry) => entry.$1.id == labelId)) {
+                      setState(() => _selection = labelId);
+                      return;
+                    }
+                    SkyObject? nearest;
+                    var best = 17.0 * 17.0;
+                    final camera = _view.value;
+                    for (final (object, direction) in directions) {
+                      final pixel = camera.project(direction, canvasSize);
+                      if (pixel == null) continue;
+                      final delta = (pixel - localPosition).distanceSquared;
+                      if (delta < best) {
+                        best = delta;
+                        nearest = object;
+                      }
+                    }
+                    final picked = nearest;
+                    if (picked != null) {
+                      setState(() => _selection = picked.id);
+                    }
+                  },
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      key: const ValueKey('sky-map-canvas'),
+                      painter: _SkyChart(
+                        points: directions,
+                        camera: _view,
+                        labelLayout: _labelLayout,
+                        labelText: _labelText,
+                        altitudeTextSize: MediaQuery.textScalerOf(context)
+                            .scale(11),
+                        showCrosshair: _aiming && _aimReading != null,
+                        selectedId: _selection,
+                        light: light,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  bottom: 6,
+                  left: 7,
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder(
+                      valueListenable: _view,
+                      builder: (_, camera, _) {
+                        final altitude =
+                            (math.asin(camera.forward.z.clamp(-1, 1)) *
+                                    180 /
+                                    math.pi)
+                                .round();
+                        final label = 'View altitude: $altitude°';
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: const Color(0xdd15162a),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              label,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                if (_aiming && _aimReading != null)
+                  const IgnorePointer(
+                    child: Center(child: Icon(Icons.add, size: 32)),
+                  ),
+                if (!expanded || !_aiming)
+                  Positioned(
+                    top: 6,
+                    right: 7,
+                    child: Material(
+                      color: const Color(0xdd15162a),
+                      borderRadius: BorderRadius.circular(10),
+                      child: expanded
+                          ? _SkyZoomToolbar(controller: _view)
+                          : IconButton(
+                              tooltip: 'Expand sky map',
+                              onPressed: _toggleExpandedMap,
+                              icon: const Icon(Icons.fullscreen),
+                            ),
+                    ),
+                  ),
+                if (!expanded)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            expanded ? 0 : 14,
+                          ),
+                          border: Border.all(color: colors.outlineVariant),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+
+    final content = Scaffold(
       appBar: AppBar(
+        leading: _expandedMap
+            ? IconButton(
+                tooltip: 'Exit expanded sky map',
+                onPressed: _toggleExpandedMap,
+                icon: const Icon(Icons.fullscreen_exit),
+              )
+            : null,
         title: const Text('Sky'),
         actions: [
           if (selected != null)
@@ -660,6 +832,63 @@ class _SkyScreenState extends State<SkyScreen>
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
+            if (_expandedMap) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_loading)
+                    const LinearProgressIndicator(
+                      semanticsLabel: 'Loading sky catalogs',
+                    ),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (_, map) => skyMap(
+                        Size(map.maxWidth, map.maxHeight),
+                        expanded: true,
+                      ),
+                    ),
+                  ),
+                  Material(
+                    color: colors.surfaceContainerLow,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
+                            semanticsLabel: 'Sky time $clockText UTC',
+                          ),
+                          if (selected != null && selectedPosition != null)
+                            Text(
+                              '${selected.name} · Alt ${selectedPosition.alt.toStringAsFixed(2)}° · '
+                              'Az ${selectedPosition.az.toStringAsFixed(2)}°',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          if (_aimNotice case final note?)
+                            Text(
+                              note,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          TextButton(
+                            onPressed: _previewBase == null
+                                ? () => _setPreview(Duration.zero)
+                                : _resumeLive,
+                            child: Text(
+                              _previewBase == null ? 'Pause' : 'Live now',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
             final chartSize = math.min(
               math.min(math.max(1.0, constraints.maxWidth - 24), 620.0),
               math.max(240.0, constraints.maxHeight * .72),
@@ -669,6 +898,7 @@ class _SkyScreenState extends State<SkyScreen>
                 constraints.maxWidth >= 600 &&
                 MediaQuery.textScalerOf(context).scale(14) <= 17;
             return ListView(
+              key: const PageStorageKey('sky-map-controls'),
               controller: _pageScroll,
               children: [
                 Padding(
@@ -823,122 +1053,7 @@ class _SkyScreenState extends State<SkyScreen>
                     padding: const EdgeInsets.all(8),
                     child: Text(notice, textAlign: TextAlign.center),
                   ),
-                Center(
-                  child: SizedBox.square(
-                    key: _chartKey,
-                    dimension: chartSize,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          SkyMapGestures(
-                            camera: _view,
-                            size: canvasSize,
-                            manual: !_aiming,
-                            onTap: (localPosition) {
-                              final labelId = _labelLayout.hit(localPosition);
-                              if (labelId != null &&
-                                  directions.any(
-                                    (entry) => entry.$1.id == labelId,
-                                  )) {
-                                setState(() => _selection = labelId);
-                                return;
-                              }
-                              SkyObject? nearest;
-                              var best = 17.0 * 17.0;
-                              final camera = _view.value;
-                              for (final (object, direction) in directions) {
-                                final pixel = camera.project(
-                                  direction,
-                                  canvasSize,
-                                );
-                                if (pixel == null) continue;
-                                final delta =
-                                    (pixel - localPosition).distanceSquared;
-                                if (delta < best) {
-                                  best = delta;
-                                  nearest = object;
-                                }
-                              }
-                              if (nearest != null)
-                                setState(() => _selection = nearest!.id);
-                            },
-                            child: RepaintBoundary(
-                              child: CustomPaint(
-                                key: const ValueKey('sky-map-canvas'),
-                                painter: _SkyChart(
-                                  points: directions,
-                                  camera: _view,
-                                  labelLayout: _labelLayout,
-                                  labelText: _labelText,
-                                  altitudeTextSize: MediaQuery.textScalerOf(
-                                    context,
-                                  ).scale(11),
-                                  showCrosshair: _aiming && _aimReading != null,
-                                  selectedId: _selection,
-                                  light: light,
-                                ),
-                                child: const SizedBox.expand(),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            bottom: 6,
-                            left: 7,
-                            child: IgnorePointer(
-                              child: ValueListenableBuilder(
-                                valueListenable: _view,
-                                builder: (_, camera, _) {
-                                  final altitude =
-                                      (math.asin(
-                                                camera.forward.z.clamp(-1, 1),
-                                              ) *
-                                              180 /
-                                              math.pi)
-                                          .round();
-                                  final label = 'View altitude: $altitude°';
-                                  return DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xdd15162a),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 3,
-                                      ),
-                                      child: Text(
-                                        label,
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                          if (_aiming && _aimReading != null)
-                            const IgnorePointer(
-                              child: Center(child: Icon(Icons.add, size: 32)),
-                            ),
-                          Positioned.fill(
-                            child: IgnorePointer(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(
-                                    color: colors.outlineVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+                Center(child: skyMap(canvasSize)),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Center(
@@ -947,9 +1062,8 @@ class _SkyScreenState extends State<SkyScreen>
                           ? 'Daylight · Stars plotted by position, not visibility'
                           : '${_lightLabel(light)} · Full sky, including below the geometric horizon',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant),
                     ),
                   ),
                 ),
@@ -1010,8 +1124,7 @@ class _SkyScreenState extends State<SkyScreen>
                       ),
                       FilterChip(
                         label: const Text('Plot brighter deep-sky objects'),
-                        tooltip:
-                            'Plots catalog V magnitude 9 or brighter; search includes all objects',
+                        tooltip: 'Plots catalog V magnitude 9 or brighter; search includes all objects',
                         selected: _showDeepSky,
                         onSelected: (value) =>
                             setState(() => _showDeepSky = value),
@@ -1059,7 +1172,25 @@ class _SkyScreenState extends State<SkyScreen>
         ),
       ),
     );
+    // Home remains on the Navigator stack when a system back first closes the map.
+    return PopScope(
+      canPop: !_expandedMap,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _expandedMap) _toggleExpandedMap();
+      },
+      child: CallbackShortcuts(
+        bindings: _expandedMap
+            ? {
+                const SingleActivator(LogicalKeyboardKey.escape):
+                    _toggleExpandedMap,
+              }
+            : const {},
+        child: Focus(autofocus: true, child: content),
+      ),
+    );
   }
+
+  void _toggleExpandedMap() => setState(() => _expandedMap = !_expandedMap);
 }
 
 class _NearbyAction extends StatelessWidget {
@@ -1220,12 +1351,10 @@ class _ObserverDialogState extends State<_ObserverDialog> {
       if (!mounted) return;
       setState(
         () => _locationMessage = switch (error) {
-          PlatformException(code: 'denied') =>
-            'Location permission was denied. Enter coordinates instead, or allow access in Android Settings.',
+          PlatformException(code: 'denied') => 'Location permission was denied. Enter coordinates instead, or allow access in Android Settings.',
           PlatformException(code: 'timeout') =>
             'No location fix. Try outdoors or enter coordinates manually.',
-          _ =>
-            'Device location is unavailable. Turn on Android Location or enter coordinates manually.',
+          _ => 'Device location is unavailable. Turn on Android Location or enter coordinates manually.',
         },
       );
     } finally {

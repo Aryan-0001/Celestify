@@ -3,7 +3,16 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as im;
 
-enum StackBlend { lighten, darken, overlay, average }
+enum StackBlend {
+  lighten,
+  darken,
+  overlay,
+  average,
+  cleanAverage;
+
+  int get minimumFrames => this == cleanAverage ? 3 : 2;
+  bool get _usesAverage => this == average || this == cleanAverage;
+}
 
 class StackInput {
   const StackInput(this.name, this.bytes);
@@ -11,17 +20,33 @@ class StackInput {
   final Uint8List bytes;
 }
 
+class StackFrameUse {
+  const StackFrameUse({
+    required this.name,
+    required this.number,
+    required this.detectedStars,
+    this.alignment,
+  });
+
+  final String name;
+  final int number, detectedStars;
+  final StarAlignment? alignment;
+}
+
 class StackResult {
   const StackResult(
     this.png,
-    this.used,
+    this.usedFrames,
     this.rejected,
     this.width,
     this.height,
     this.wasResized,
+    this.filteredBrightPixels,
   );
   final Uint8List png;
-  final int used, width, height;
+  final int width, height, filteredBrightPixels;
+  final List<StackFrameUse> usedFrames;
+  int get used => usedFrames.length;
   final List<String> rejected;
   final bool wasResized;
 }
@@ -393,8 +418,11 @@ _Decoded _decode(StackInput input) {
 /// to a common scale. The first usable frame is the reference. Non-overlapping
 /// edges retain available pixels.
 StackResult stackStarFrames(List<StackInput> inputs, StackBlend blend) {
-  if (inputs.length < 2 || inputs.length > maximumStackFrames) {
-    throw const StackingException('Choose 2 to 10 frames.');
+  if (inputs.length < blend.minimumFrames ||
+      inputs.length > maximumStackFrames) {
+    throw StackingException(
+      'Choose ${blend.minimumFrames} to $maximumStackFrames frames.',
+    );
   }
   if (inputs.fold(0, (sum, i) => sum + i.bytes.length) >
       maximumStackInputBytes) {
@@ -405,9 +433,12 @@ StackResult stackStarFrames(List<StackInput> inputs, StackBlend blend) {
   final rejected = <String>[];
   List<int>? channels;
   Uint8List? counts;
-  var used = 0;
+  // Four extra bytes per output pixel regardless of frame count:
+  // brightest sample RGB and the next brightest sample's luminance.
+  Uint8List? brightest, nextBrightest;
+  final usedFrames = <StackFrameUse>[];
 
-  for (final input in inputs) {
+  for (final (index, input) in inputs.indexed) {
     late final _Decoded decoded;
     try {
       decoded = _decode(input);
@@ -436,20 +467,33 @@ StackResult stackStarFrames(List<StackInput> inputs, StackBlend blend) {
       sourceWidth = decoded.originalWidth;
       sourceHeight = decoded.originalHeight;
       referenceStars = stars;
-      channels = blend == StackBlend.average
+      channels = blend._usesAverage
           ? Uint16List(width * height * 3)
           : Uint8List(width * height * 3);
-      counts = blend == StackBlend.average
-          ? Uint8List(frame.width * frame.height)
-          : null;
+      counts = blend._usesAverage ? Uint8List(width * height) : null;
+      if (blend == StackBlend.cleanAverage) {
+        brightest = Uint8List(width * height * 3);
+        nextBrightest = Uint8List(width * height);
+      }
       for (final pixel in frame) {
         final index = pixel.y * frame.width + pixel.x, offset = index * 3;
         channels[offset] = pixel.r.toInt();
         channels[offset + 1] = pixel.g.toInt();
         channels[offset + 2] = pixel.b.toInt();
         if (counts != null) counts[index] = 1;
+        if (brightest != null) {
+          brightest[offset] = channels[offset];
+          brightest[offset + 1] = channels[offset + 1];
+          brightest[offset + 2] = channels[offset + 2];
+        }
       }
-      used++;
+      usedFrames.add(
+        StackFrameUse(
+          name: input.name,
+          number: index + 1,
+          detectedStars: stars.length,
+        ),
+      );
       continue;
     }
 
@@ -458,34 +502,72 @@ StackResult stackStarFrames(List<StackInput> inputs, StackBlend blend) {
       rejected.add('${input.name}: Star positions did not align reliably.');
       continue;
     }
-    _blend(frame, alignment, channels!, counts, blend);
-    used++;
-  }
-
-  if (used < 2) {
-    throw StackingException(
-      'Fewer than two frames aligned. Use the same sky field and image dimensions, with only small changes in zoom. ${rejected.join(' ')}',
+    _blend(
+      frame,
+      alignment,
+      channels!,
+      counts,
+      blend,
+      brightest,
+      nextBrightest,
+    );
+    usedFrames.add(
+      StackFrameUse(
+        name: input.name,
+        number: index + 1,
+        detectedStars: stars.length,
+        alignment: alignment,
+      ),
     );
   }
+
+  if (usedFrames.length < blend.minimumFrames) {
+    final message = blend == StackBlend.cleanAverage
+        ? 'Clean Average needs at least three aligned frames. Try Average for two.'
+        : 'Fewer than two frames aligned.';
+    throw StackingException(
+      '$message Use the same sky field and image dimensions, with only small changes in zoom. ${rejected.join(' ')}',
+    );
+  }
+  var filteredBrightPixels = 0;
   final output = im.Image(width: width, height: height, numChannels: 3);
   for (final pixel in output) {
     final index = pixel.y * output.width + pixel.x, offset = index * 3;
-    final n = counts == null ? 1 : counts[index];
-    pixel.setRgb(
-      (channels![offset] / n).round(),
-      (channels[offset + 1] / n).round(),
-      (channels[offset + 2] / n).round(),
-    );
+    var n = counts == null ? 1 : counts[index];
+    var r = channels![offset],
+        g = channels[offset + 1],
+        b = channels[offset + 2];
+    if (brightest != null && n >= 3) {
+      final peakR = brightest[offset],
+          peakG = brightest[offset + 1],
+          peakB = brightest[offset + 2];
+      final peak = _luma(peakR, peakG, peakB);
+      final otherMean = (_luma(r, g, b) - peak) / (n - 1);
+      final runnerUp = nextBrightest![index] * 256;
+      if (peak - runnerUp > math.max(18 * 256, otherMean * .20)) {
+        // Remove only one distinctly bright sample, as opposed to darkening
+        // the whole stack or discarding a different channel from each frame.
+        r -= peakR;
+        g -= peakG;
+        b -= peakB;
+        n--;
+        filteredBrightPixels++;
+      }
+    }
+    pixel.setRgb((r / n).round(), (g / n).round(), (b / n).round());
   }
   return StackResult(
     im.encodePng(output, level: 2),
-    used,
+    List.unmodifiable(usedFrames),
     List.unmodifiable(rejected),
     output.width,
     output.height,
     width != sourceWidth || height != sourceHeight,
+    filteredBrightPixels,
   );
 }
+
+int _luma(int r, int g, int b) => 54 * r + 183 * g + 19 * b;
 
 void _blend(
   im.Image frame,
@@ -493,6 +575,8 @@ void _blend(
   List<int> channels,
   Uint8List? counts,
   StackBlend blend,
+  Uint8List? brightest,
+  Uint8List? nextBrightest,
 ) {
   final width = frame.width, height = frame.height;
   final pixels = frame.getBytes(order: im.ChannelOrder.rgb);
@@ -517,6 +601,25 @@ void _blend(
         channels[dst + 1] += g;
         channels[dst + 2] += b;
         counts[pixel]++;
+        if (brightest != null) {
+          final incoming = _luma(r, g, b);
+          final current = _luma(
+            brightest[dst],
+            brightest[dst + 1],
+            brightest[dst + 2],
+          );
+          if (incoming > current) {
+            nextBrightest![pixel] = (current + 128) >> 8;
+            brightest[dst] = r;
+            brightest[dst + 1] = g;
+            brightest[dst + 2] = b;
+          } else {
+            final luminance = (incoming + 128) >> 8;
+            if (luminance > nextBrightest![pixel]) {
+              nextBrightest[pixel] = luminance;
+            }
+          }
+        }
       } else if (blend == StackBlend.overlay) {
         channels[dst] = overlayChannel(channels[dst], r);
         channels[dst + 1] = overlayChannel(channels[dst + 1], g);

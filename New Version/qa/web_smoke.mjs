@@ -66,7 +66,7 @@ const labels = `(() => {
     const label = e.getAttribute('aria-label') || e.textContent?.trim();
     if (label) {
       const r = e.getBoundingClientRect();
-      out.push({label, x:r.x+r.width/2, y:r.y+r.height/2, tag:e.tagName});
+      out.push({label, x:r.x+r.width/2, y:r.y+r.height/2, w:r.width, h:r.height, tag:e.tagName});
     }
    }
    if (e.shadowRoot) walk(e.shadowRoot);
@@ -127,6 +127,18 @@ async function enableAccessibility() {
   })()`), 'enable Flutter accessibility');
 }
 const homeSky = /^Sky\s+Open the live sky map\.?$/;
+const homeStacking = /^Stacking\s+Align frames by their stars and save a stacked PNG\.?$/;
+async function tapHomeTool(pattern) {
+  const tool = await until(async () => {
+    const match = (await evaluate(labels)).find(({label,y}) =>
+      pattern.test(label) && y > 57 && y < height - 16);
+    if (match) return match;
+    await send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel', x: width / 2, y: height - 30, deltaX: 0, deltaY: 220,
+    });
+  }, `reachable home tool ${pattern}`);
+  await click(tool);
+}
 async function reload() {
   await evaluate('window.__celestifySmokeOldDocument = true');
   await send('Page.reload', {ignoreCache:true});
@@ -138,9 +150,9 @@ async function reload() {
   const destination = await until(async () => {
     const nodes = await evaluate(labels);
     return nodes.find(({label}) => label === 'Set observer location') ??
-      nodes.find(({label}) => homeSky.test(label));
+      nodes.find(({label}) => /Tonight’s top targets/.test(label));
   }, 'map or home after reload');
-  if (homeSky.test(destination.label)) await click(destination);
+  if (destination.label !== 'Set observer location') await tapHomeTool(homeSky);
   await locate(/^Set observer location$/);
 }
 async function tabToNextField() {
@@ -159,10 +171,12 @@ async function waitForEditor(expectedValue = null) {
 async function openSearch(query) {
   await tap(/^Search sky objects$/);
   await locate(/^Name, Messier, NGC, IC or HIP$/);
+  await sleep(350); // Let SearchDelegate finish the route and focus handoff.
   // The accessibility node covers the route rather than the native editor.
   await click({x:width/2,y:28});
   await waitForEditor();
   await send('Input.insertText', {text:query});
+  await waitForEditor(query);
 }
 async function editNumber(value, previousValue) {
   await waitForEditor(previousValue);
@@ -228,14 +242,16 @@ async function verifyCatalogRecovery() {
 }
 
 async function stackFixtureFiles(folder) {
-  const files = [1, 2].map((n) => resolve(folder, `celestify-test-${n}.png`));
+  const clean = process.env.CELESTIFY_CLEAN_FIXTURES === '1';
+  const count = clean ? 3 : 2;
+  const files = Array.from({length: count}, (_, i) => resolve(folder, `celestify-test-${i + 1}.png`));
   const output = await mkdtemp(join(tmpdir(), 'celestify-browser-download-'));
   try {
     await send('DOM.enable');
     await send('Page.setInterceptFileChooserDialog', { enabled: true });
     await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: output });
     await tap(/^Back$/);
-    await tap(/^Stacking\s+Align frames by their stars and save a stacked PNG\.?$/);
+    await tapHomeTool(homeStacking);
     await locate(/^Choose images$/);
     await send('Network.emulateNetworkConditions', {
       offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
@@ -244,10 +260,11 @@ async function stackFixtureFiles(folder) {
     const chooser = await until(async () => fileChooser, 'the browser file picker opens');
     assert(chooser.backendNodeId, 'The native browser file input was not found');
     await send('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files });
-    await locate(/2 frames selected/);
+    await locate(new RegExp(`${count} frames selected`));
     const digests = new Set();
     for (const [label, file] of [
       ['Average', 'average'], ['Brighten', 'lighten'], ['Darken', 'darken'], ['Overlay', 'overlay'],
+      ...(clean ? [['Clean Average', 'cleanAverage']] : []),
     ]) {
       if (label !== 'Average') {
         await tap(new RegExp(`^${label}$`));
@@ -255,11 +272,16 @@ async function stackFixtureFiles(folder) {
           text === 'Save stacked PNG'), 'changing blend clears the old result');
       }
       await tap(/^Align and stack$/);
-      await locate(/2 of 2 frames used.*196.*172/);
-      // This action must be visible before the full-width preview.
-      const save = await until(async () => (await evaluate(labels)).find(({ label, y }) =>
-        label === 'Save stacked PNG' && y > 56 && y < height - 5),
-        'the stacked PNG can be saved without scrolling past the preview');
+      await locate(new RegExp(`Merged ${count} of ${count} frames.*196.*172`));
+      await locate(/^Reference: celestify-test-1.png$/);
+      const save = await until(async () => {
+        const found = (await evaluate(labels)).find(({ label, y }) =>
+          label === 'Save stacked PNG' && y > 56 && y < height - 5);
+        if (found) return found;
+        await send('Input.dispatchMouseEvent', {
+          type:'mouseWheel', x:width / 2, y:height - 50, deltaX:0, deltaY:150,
+        });
+      }, 'save button before the preview');
       await click(save);
       const png = await until(async () => {
         try { return await readFile(join(output, `celestify-${file}-stack.png`)); }
@@ -271,8 +293,12 @@ async function stackFixtureFiles(folder) {
       const digest = createHash('sha256').update(png).digest('hex');
       assert(!digests.has(digest), `${label} must produce a distinct PNG for these fixtures`);
       digests.add(digest);
+      await send('Input.dispatchMouseEvent', {
+        type:'mouseWheel', x:width / 2, y:height / 2, deltaX:0, deltaY:-900,
+      });
+      await locate(/^Blend mode$/);
     }
-    console.log('Offline Chrome picker and distinct PNG export in all four blend modes passed.');
+    console.log(`Offline Chrome picker and distinct PNG export in ${digests.size} blend modes passed.`);
   } finally {
     await send('Network.emulateNetworkConditions', {
       offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
@@ -321,7 +347,29 @@ async function main() {
   await send('Page.navigate', { url: app });
   await viewport(width, height);
   await enableAccessibility();
-  await tap(homeSky);
+  await locate(/Tonight’s top targets/);
+  if (process.env.CELESTIFY_HOME_ABOUT === '1') {
+    await locate(/Default location/);
+    const target = await locate(/^[^\n]+\n[^\n]+° high$/);
+    await click(target);
+    await locate(/^Live now$/);
+    await tap(/^Back$/);
+    await locate(/Tonight’s top targets/);
+    await tap(/^Open navigation menu$/);
+    await sleep(400); // Let the navigation drawer finish sliding in.
+    await tap(/^About the Developer$/);
+    await locate(/Celestify is where my love for technology meets the cosmos/);
+    await evaluate(`window.open = (url) => { window.__celestifyProfile = String(url); return null; }`);
+    const instagramButton = await until(async () => (await evaluate(labels)).find(
+      ({label,h}) => label === '@astro_.0101' && h < 80,
+    ), 'Instagram button');
+    await click(instagramButton);
+    const profile = await until(() => evaluate('window.__celestifyProfile'), 'Instagram launch URL');
+    assert.equal(profile, 'https://www.instagram.com/astro_.0101/');
+    console.log('Home target previews and About’s Instagram action passed.');
+    await tap(/^Back$/);
+  }
+  await tapHomeTool(homeSky);
   await locate(/8920 stars, 12099 deep-sky objects/);
   if (process.env.CELESTIFY_STALL_CATALOG === '1') {
     await verifyCatalogRecovery();
@@ -331,6 +379,23 @@ async function main() {
   }
   if (process.env.CELESTIFY_FULL_SPHERE === '1' && width >= 380 && height >= 650) {
     await verifyFullSphereDrag();
+  }
+  if (process.env.CELESTIFY_EXPANDED_SKY === '1') {
+    await tap(/^Expand sky map$/);
+    await locate(/^Exit expanded sky map$/);
+    const full = await locate(/^Full sky map\./);
+    assert(full.w >= width * .95, 'expanded chart fills available width');
+    assert(full.h >= height * .62, 'expanded chart fills most of the height');
+    await tap(/^Zoom in$/);
+    await locate(/(?:^|\n)Map zoom 1\.5 times(?:$|\n)/);
+    await viewport(height, width);
+    await locate(/^Exit expanded sky map$/);
+    await locate(/(?:^|\n)Map zoom 1\.5 times(?:$|\n)/);
+    await viewport(width, height);
+    await tap(/^Exit expanded sky map$/);
+    await locate(/(?:^|\n)Map zoom 1\.5 times(?:$|\n)/);
+    await tap(/^Reset map zoom$/);
+    console.log('Expanded Sky preserved zoom across rotation and return.');
   }
   await locate(/^Map zoom 1 times$/);
   await tap(/^Zoom in$/);

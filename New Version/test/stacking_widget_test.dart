@@ -15,7 +15,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('3 frames selected'), findsOneWidget);
     expect(find.text('Synthetic exposure 1.png'), findsOneWidget);
-    for (final label in ['Brighten', 'Darken', 'Overlay', 'Average']) {
+    for (final label in [
+      'Brighten',
+      'Darken',
+      'Overlay',
+      'Average',
+      'Clean Average',
+    ]) {
       expect(find.widgetWithText(ChoiceChip, label), findsOneWidget);
     }
     expect(tester.widget<FilledButton>(stack).onPressed, isNotNull);
@@ -26,6 +32,44 @@ void main() {
       findsOneWidget,
     );
   });
+  testWidgets('runs a clean demo and identifies every merged frame', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(900, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(home: StackingScreen()));
+    await tester.tap(find.text('Try synthetic demo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Clean Average'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Align and stack'));
+    await tester.pump();
+
+    final summary = find.textContaining('Merged 3 of 3 frames');
+    // On native Flutter, the production engine completes in its own isolate.
+    for (
+      var attempt = 0;
+      attempt < 100 && summary.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(summary, findsOneWidget);
+    expect(find.text('Reference: Synthetic exposure 1.png'), findsOneWidget);
+    expect(find.text('Save stacked PNG'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+
+    await tester.tap(find.text('Frame details'));
+    await tester.pumpAndSettle();
+    expect(find.text('2. Synthetic exposure 2.png'), findsOneWidget);
+    expect(find.text('3. Synthetic exposure 3.png'), findsOneWidget);
+    expect(find.textContaining('stars matched'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('large text keeps stack controls reachable on a compact phone', (
     tester,
   ) async {

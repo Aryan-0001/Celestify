@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'home/developer_about.dart';
+import 'home/tonight_preview.dart';
+import 'sky/observer_location.dart';
 import 'sky/sky_screen.dart';
+import 'sky/tonight.dart';
 import 'stacking/stacking_screen.dart';
 import 'ui/celestify_theme.dart';
 
@@ -17,21 +21,91 @@ class CelestifyFeaturesApp extends StatelessWidget {
       theme: celestifyTheme(),
       routes: {
         '/': (_) => const CelestifyHome(),
-        '/sky': (_) => const SkyScreen(),
+        '/sky': (context) {
+          final target = ModalRoute.settingsOf(context)?.arguments;
+          return SkyScreen(
+            initialTarget: target is TonightTarget ? target : null,
+          );
+        },
+        '/about': (_) => const DeveloperAbout(),
         '/stacking': (_) => const StackingScreen(),
       },
     );
   }
 }
 
-class CelestifyHome extends StatelessWidget {
-  const CelestifyHome({super.key});
+class CelestifyHome extends StatefulWidget {
+  const CelestifyHome({super.key, this.loadTonight = loadTonightPreview});
+
+  final Future<TonightPreview> Function() loadTonight;
+
+  @override
+  State<CelestifyHome> createState() => _CelestifyHomeState();
+}
+
+class _CelestifyHomeState extends State<CelestifyHome>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      _refresh();
+    }
+  }
+
+  late Future<TonightPreview> _preview = widget.loadTonight();
+
+  void _refresh() {
+    final refreshed = widget.loadTonight();
+    setState(() {
+      _preview = refreshed;
+    });
+  }
+
+  Future<void> _openSky([TonightTarget? target]) async {
+    await Navigator.of(context).pushNamed('/sky', arguments: target);
+    if (mounted) _refresh();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('Celestify')),
+      drawer: Drawer(
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+                child: Text('Celestify', style: theme.textTheme.titleLarge),
+              ),
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('About the Developer'),
+                onTap: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.pushNamed('/about');
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -57,7 +131,7 @@ class CelestifyHome extends StatelessWidget {
                       icon: Icons.explore_outlined,
                       accent: theme.colorScheme.primary,
                       summary: 'Open the live sky map.',
-                      onTap: () => Navigator.of(context).pushNamed('/sky'),
+                      onTap: _openSky,
                     ),
                     const SizedBox(height: 12),
                     _ToolButton(
@@ -77,13 +151,23 @@ class CelestifyHome extends StatelessWidget {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Expanded(child: _HomeHero()),
+                          Expanded(
+                            child: _HomeHero(
+                              preview: _preview,
+                              openTarget: _openSky,
+                              retry: _refresh,
+                            ),
+                          ),
                           const SizedBox(width: 14),
                           Expanded(child: tools),
                         ],
                       )
                     else ...[
-                      const _HomeHero(),
+                      _HomeHero(
+                        preview: _preview,
+                        openTarget: _openSky,
+                        retry: _refresh,
+                      ),
                       const SizedBox(height: 24),
                       tools,
                     ],
@@ -141,7 +225,15 @@ class _ToolButton extends StatelessWidget {
 }
 
 class _HomeHero extends StatelessWidget {
-  const _HomeHero();
+  const _HomeHero({
+    required this.preview,
+    required this.openTarget,
+    required this.retry,
+  });
+
+  final Future<TonightPreview> preview;
+  final ValueChanged<TonightTarget> openTarget;
+  final VoidCallback retry;
 
   @override
   Widget build(BuildContext context) {
@@ -174,7 +266,7 @@ class _HomeHero extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'ASTRONOMY COMPANION',
+                    'OBSERVING GUIDE',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: colors.primary,
                       letterSpacing: 1.8,
@@ -183,19 +275,70 @@ class _HomeHero extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'Ready for tonight?',
+                    'Tonight’s top targets',
                     style: theme.textTheme.headlineLarge,
                   ),
                   const SizedBox(height: 8),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 345),
-                    child: Text(
-                      'Explore the sky from your location, or align and combine your astro photos.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.45,
-                      ),
-                    ),
+                  FutureBuilder<TonightPreview>(
+                    future: preview,
+                    builder: (context, snapshot) {
+                      final data = snapshot.data;
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Text('Checking your night sky…');
+                      }
+                      if (data == null || !data.plan.ephemerisAvailable) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Targets are unavailable right now.'),
+                            TextButton(
+                              onPressed: retry,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        );
+                      }
+                      final location = data.location;
+                      final place = location == ObserverLocation.newDelhi
+                          ? 'New Delhi · Default location'
+                          : '${location.latitude.toStringAsFixed(2)}°, ${location.longitude.toStringAsFixed(2)}°';
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(place, style: theme.textTheme.bodySmall),
+                          const SizedBox(height: 6),
+                          if (data.plan.darkStart == null)
+                            const Text(
+                              'No astronomical darkness in the next 24 hours.',
+                            )
+                          else if (data.plan.targets.isEmpty)
+                            const Text(
+                              'No shortlisted targets reach 30° during the next dark window.',
+                            )
+                          else ...[
+                            for (final target in data.plan.targets.take(3))
+                              ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(target.object.name),
+                                subtitle: Text(
+                                  '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(target.best.toLocal()), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context))} · ${target.altitude.round()}° high',
+                                ),
+                                trailing: Icon(
+                                  Icons.arrow_outward_rounded,
+                                  size: 17,
+                                  color: colors.primary,
+                                ),
+                                onTap: () => openTarget(target),
+                              ),
+                            Text(
+                              'Best times use your device time zone. Weather not included.',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),

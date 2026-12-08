@@ -25,6 +25,14 @@ shipping.
 The source uses Flutter's existing Material imports to match the legacy
 Celestify code; Flutter 3.50 emits informational migration notices for them.
 
+## Home
+
+**Tonight’s top targets** uses the saved observer location (New Delhi until
+you set one) and the next period of astronomical darkness. Tap a target to
+preview its best time on Sky. Suggestions are calculated offline and don’t
+predict weather or local light pollution. The menu opens **About the
+Developer**; its Instagram link opens externally only when tapped.
+
 ## Sky
 
 Set the observer latitude and longitude, then explore the current sky.
@@ -70,7 +78,9 @@ The Sun, Moon, and all seven other major planets are calculated separately.
 Drag inside the map to look in any direction at 1×. Manual drags keep the
 horizon level, and resetting the view centers the horizon facing north. Looking
 up or down moves it naturally, including off-screen near zenith or nadir.
-Swipe outside the map to scroll the page. Pinch or use − and + to zoom (1×
+Swipe outside the map to scroll the page. Tap **Expand sky map** to give
+the chart most of the screen, without resetting the view or clock. Use the
+exit icon, system Back, or desktop Escape to return to the controls. Pinch or use − and + to zoom (1×
 to 8×). Reset returns to the default north-facing view. Below-horizon
 objects are drawn on a tinted background: these positions are for
 exploration, not an indication the objects are currently observable.
@@ -118,7 +128,11 @@ estimates translation, rotation, and modest uniform scale changes (within
 about 8%) relative to the reference frame before blending. It reports frames it could not align. Average is the default for
 combining repeated exposures. Brighten and Darken take the maximum and
 minimum channel samples, and Overlay applies a contrast blend in frame order.
-Save the result as a real PNG.
+**Clean Average** needs at least three aligned frames and ignores a single
+clearly brighter sample at a pixel to reduce isolated bright defects. Leave
+it off if you want to preserve transient streaks. **Frame details** lists
+the reference, the merged exposures, and any rejected files. Save the
+result as a real PNG.
 
 Select 2–10 frames, up to 12.5 megapixels each. For memory safety, images
 above 6 megapixels are downsampled for processing and output; the result
@@ -135,7 +149,8 @@ with a new folder, then `/tmp/celestify-stacking-load run /tmp/celestify-load-in
 The two steps keep fixture generation out of the timing. It checks that
 synthetic 12 MP JPEGs align and stay within the output resolution limit,
 and reports desktop process memory and time. It is not a measurement of
-phone performance or a worst-case compressed file benchmark.
+phone performance or a worst-case compressed file benchmark. Add `--clean`
+to the run command to measure Clean Average with three or more frames.
 
 ## Repeat the web smoke check
 
@@ -149,7 +164,9 @@ hold a catalog request open and test the fallback and retry in Chrome.
 For the optional offline picker, alignment, and four-mode PNG download check, first
 generate the fixtures from the [Android smoke checklist](qa/android_device_checklist.md),
 then run the browser check with `CELESTIFY_STACK_FIXTURES` set to that folder
-and a viewport at least 640 pixels high. This verifies the browser picker,
+and a viewport at least 640 pixels high. To cover Clean Average too, generate
+the fixtures with `--clean` and set `CELESTIFY_CLEAN_FIXTURES=1`.
+This verifies the browser picker,
 not Android's picker.
 
 To measure the chart's catalog-coordinate calculation separately, run
@@ -203,8 +220,8 @@ and does not install or upload anything.
   document picker and confirm the exported PNG opens from Files and shares.
 - Profile map scrolling, rendering and battery usage on device; profile
   peak stacking memory and verify recovery from interruptions.
-- Confirm the application ID and release version before distributing. The
-  prototype uses a separate application ID and a Flutter placeholder icon.
+- Confirm the application ID and release version before distributing. This
+  project uses its own application ID and launcher assets.
   Release output is unsigned by default; it is not Play-uploadable. Configure
   a genuine upload key locally before building a signed Android App Bundle.
   Keep the key and credentials out of the repository. Use the debug APK for

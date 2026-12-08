@@ -141,6 +141,69 @@ void main() {
     },
   );
 
+  test(
+    'Clean Average reduces a one-frame trail but preserves repeat signal',
+    () {
+      final a = syntheticStarFrame(demoStars, background: 22);
+      final b = syntheticStarFrame(demoStars, background: 22);
+      final c = syntheticStarFrame(demoStars, background: 22);
+      for (var x = 55; x <= 78; x++) {
+        c.setPixelRgb(x, 60, 190, 170, 150);
+      }
+      // Repeated signal should remain, not be treated as a one-frame defect.
+      b.setPixelRgb(24, 55, 145, 120, 100);
+      c.setPixelRgb(24, 55, 147, 122, 102);
+      final frames = [
+        StackInput('first.png', im.encodePng(a)),
+        StackInput('second.png', im.encodePng(b)),
+        StackInput('third with trail.png', im.encodePng(c)),
+      ];
+      final average = im.decodePng(
+        stackStarFrames(frames, StackBlend.average).png,
+      )!;
+      final result = stackStarFrames(frames, StackBlend.cleanAverage);
+      final clean = im.decodePng(result.png)!;
+      expect(average.getPixel(60, 60).r, greaterThan(70));
+      expect(clean.getPixel(60, 60).r, closeTo(22, 3));
+      expect(clean.getPixel(24, 55).r, average.getPixel(24, 55).r);
+      expect(clean.getPixel(33, 24).r, average.getPixel(33, 24).r);
+      expect(result.filteredBrightPixels, greaterThanOrEqualTo(24));
+      expect(result.used, 3);
+      expect(result.usedFrames.map((frame) => frame.name), [
+        'first.png',
+        'second.png',
+        'third with trail.png',
+      ]);
+      expect(result.usedFrames.first.alignment, isNull);
+      expect(
+        result.usedFrames.last.alignment!.matches,
+        greaterThanOrEqualTo(5),
+      );
+    },
+  );
+
+  test(
+    'Clean Average requires three usable frames, not merely three files',
+    () {
+      final frames = createDemoFrames().take(2).toList();
+      final broken = StackInput('broken.png', Uint8List.fromList([5, 8, 4]));
+      expect(
+        () => stackStarFrames([...frames, broken], StackBlend.cleanAverage),
+        throwsA(
+          isA<StackingException>().having(
+            (e) => e.message,
+            'message',
+            contains('at least three aligned frames'),
+          ),
+        ),
+      );
+      final normal = stackStarFrames([broken, ...frames], StackBlend.average);
+      expect(normal.usedFrames.map((frame) => frame.number), [2, 3]);
+      expect(normal.usedFrames.first.name, frames.first.name);
+      expect(normal.rejected.single, startsWith('broken.png:'));
+    },
+  );
+
   test('brighten and darken blend channel values independently', () {
     final a = syntheticStarFrame(demoStars);
     final b = syntheticStarFrame(demoStars);
