@@ -725,17 +725,23 @@ class _SkyScreenState extends State<SkyScreen>
     final bodies = frame.solarSystem();
     final selected = _selectedAt(() => bodies);
     final selectedPosition = selected == null ? null : frame.position(selected);
+    final photoAssetsById = {
+      for (final id in skyPhotographedIds(_photoAssets))
+        id: skyPhotoAsset(id, _photoAssets)!,
+    };
     final plotObjects = <SkyObject>{
       ...bodies,
       ..._stars,
       if (_showDeepSky) ..._brightDeepSky,
       if (_showDeepSky)
-        for (final id in skyPhotographedIds(_photoAssets))
+        for (final id in photoAssetsById.keys)
           if (_catalogById[id] case final object?)
             if (object.isDeepSky) object,
       if (selected != null && !selected.isPlanetary) selected,
     };
     final directions = <(SkyObject, SkyDirection)>[];
+    // Only a plotted object can reveal a photo, but a tap is not required.
+    final photoCandidates = <(SkyObject, SkyDirection, String)>[];
     for (final object in plotObjects) {
       if (!object.isPlanetary &&
           !object.isDeepSky &&
@@ -743,7 +749,11 @@ class _SkyScreenState extends State<SkyScreen>
           object.id != _selection) {
         continue;
       }
-      directions.add((object, frame.direction(object)));
+      final direction = frame.direction(object);
+      directions.add((object, direction));
+      if (photoAssetsById[object.id] case final asset?) {
+        photoCandidates.add((object, direction, asset));
+      }
     }
     final sunPosition = bodies.isEmpty ? null : frame.position(bodies.first);
     final light = sunPosition == null ? null : skyLight(sunPosition.alt);
@@ -779,25 +789,28 @@ class _SkyScreenState extends State<SkyScreen>
       },
     );
 
-    final orion = _catalogById['ngc-NGC1976'];
-    final photoCandidates = [
-      if (selected != null) selected,
-      if (orion != null && selected?.id != orion.id) orion,
-    ].where((object) => skyPhotoAsset(object.id, _photoAssets) != null)
-      .map((object) => (object, frame.direction(object)))
-      .toList(growable: false);
-
-    (SkyObject, Offset, double)? closeUpTarget(SkyCamera camera, Size size) {
+    ({SkyObject object, Offset anchor, double mix, String asset})?
+    closeUpTarget(SkyCamera camera, Size size) {
       if (camera.zoom <= 11.5 || size.shortestSide < 180) return null;
       final center = size.center(Offset.zero);
-      for (final (target, direction) in photoCandidates) {
+      ({SkyObject object, Offset anchor, double mix, String asset})? best;
+      var bestDistance = double.infinity;
+      for (final (object, direction, asset) in photoCandidates) {
         final anchor = camera.project(direction, size);
         if (anchor == null) continue;
-        final mix = skyPhotoMix(camera.zoom,
-            (anchor - center).distance / size.shortestSide);
-        if (mix > 0) return (target, anchor, mix);
+        final distance = (anchor - center).distanceSquared;
+        if (distance > bestDistance ||
+            (distance == bestDistance && object.id != _selection)) {
+          continue;
+        }
+        final mix = skyPhotoMix(
+          camera.zoom, math.sqrt(distance) / size.shortestSide,
+        );
+        if (mix <= 0) continue;
+        best = (object: object, anchor: anchor, mix: mix, asset: asset);
+        bestDistance = distance;
       }
-      return null;
+      return best;
     }
 
     Widget closeUpPhoto(Size size, bool expanded) {
@@ -823,14 +836,14 @@ class _SkyScreenState extends State<SkyScreen>
             child: target == null
                 ? const SizedBox.expand()
                 : SkyPhotoOverlay(
-                    key: ValueKey('map-photo-${target.$1.id}'),
-                    asset: skyPhotoAsset(target.$1.id, _photoAssets)!,
-                    subject: target.$1.name,
-                    archival: target.$1.isPlanetary,
+                    key: ValueKey('map-photo-${target.object.id}'),
+                    asset: target.asset,
+                    subject: target.object.name,
+                    archival: target.object.isPlanetary,
                     bounds: bounds,
-                    anchor: target.$2,
+                    anchor: target.anchor,
                     zoom: camera.zoom,
-                    mix: target.$3,
+                    mix: target.mix,
                   ),
           );
         },
@@ -889,7 +902,7 @@ class _SkyScreenState extends State<SkyScreen>
                         selectedId: _selection,
                         photoTransition: photoCandidates.isEmpty ? null : (view, size) {
                           final target = closeUpTarget(view, size);
-                          return target == null ? null : (target.$1.id, target.$3);
+                          return target == null ? null : (target.object.id, target.mix);
                         },
                         light: light,
                       ),

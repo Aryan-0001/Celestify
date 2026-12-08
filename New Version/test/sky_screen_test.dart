@@ -1026,6 +1026,70 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
 
+  testWidgets('zooming reveals Silver Sliver without selecting it', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final when = DateTime.utc(2026, 12, 8);
+    final rows = (jsonDecode(File('assets/sky_deep_sky.json').readAsStringSync()) as List)
+        .where((row) => row[0] == 'NGC891' || row[0] == 'NGC1976').toList();
+    final frame = SkyFrame(when, 28.6139, 77.209);
+    SkyDirection direction(String id) => frame.direction(SkyObject.fromOpenNgc(
+      rows.singleWhere((row) => row[0] == id) as List<dynamic>,
+    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          startExpanded: true,
+          clock: () => when,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(deep: jsonEncode(rows)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final camera = _camera(tester);
+    camera.value = camera.value.lookLevel(direction('NGC891'));
+    final silver = find.byKey(const ValueKey('map-photo-ngc-NGC891'));
+    final orion = find.byKey(const ValueKey('map-photo-ngc-NGC1976'));
+    expect(find.byTooltip('Object details'), findsNothing);
+    expect(silver, findsNothing);
+
+    // Use the real zoom controls. Never tap the marker or open its profile.
+    for (var i = 0; i < 8; i++) {
+      await tester.tap(find.byTooltip('Zoom in'));
+      await tester.pumpAndSettle();
+    }
+    expect(camera.value.zoom, greaterThan(25));
+    expect(silver, findsOneWidget);
+    final image = find.descendant(
+      of: silver, matching: find.byKey(const ValueKey('sky-close-up-image')),
+    );
+    for (var i = 0; i < 20 && image.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.widget<Image>(image).semanticLabel, 'Astrophotograph of Silver Sliver Galaxy');
+    expect(find.text('Photo: @astro_.0101'), findsOneWidget);
+    expect(orion, findsNothing);
+    expect(find.byTooltip('Object details'), findsNothing);
+
+    camera.value = camera.value.lookLevel(direction('NGC1976'));
+    await tester.pumpAndSettle();
+    expect(silver, findsNothing);
+    expect(orion, findsOneWidget);
+    expect(find.byTooltip('Object details'), findsNothing);
+
+    await tester.tap(find.byTooltip('Reset map zoom'));
+    await tester.pumpAndSettle();
+    expect(silver, findsNothing);
+    expect(orion, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !const bool.fromEnvironment('VERIFY_PRIVATE_PHOTOS'));
+
   testWidgets('nearby choice selects distinct stars without moving the map', (
     tester,
   ) async {
