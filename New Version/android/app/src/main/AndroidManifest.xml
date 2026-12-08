@@ -5,7 +5,7 @@
     <uses-feature android:name="android.hardware.sensor.compass" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
     <application
-        android:label="celestify_features"
+        android:label="Celestify"
         android:name="${applicationName}"
         android:fullBackupContent="@xml/observer_backup_rules"
         android:dataExtractionRules="@xml/observer_data_extraction_rules"

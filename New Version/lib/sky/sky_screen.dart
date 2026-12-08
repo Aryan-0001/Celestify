@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -580,6 +581,7 @@ class _SkyScreenState extends State<SkyScreen>
   @override
   Widget build(BuildContext context) {
     final frame = SkyFrame(_mapTime, _lat, _lon);
+    final colors = Theme.of(context).colorScheme;
     final bodies = frame.solarSystem();
     var target = _catalogById[_selection];
     for (final object in bodies) {
@@ -616,6 +618,12 @@ class _SkyScreenState extends State<SkyScreen>
         .split('.')
         .first
         .replaceFirst('T', ' ');
+
+    final timeButton = OutlinedButton.styleFrom(
+      minimumSize: const Size(48, 42),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      tapTargetSize: MaterialTapTargetSize.padded,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -657,6 +665,9 @@ class _SkyScreenState extends State<SkyScreen>
               math.max(240.0, constraints.maxHeight * .72),
             );
             final canvasSize = Size.square(chartSize);
+            final inlineZoom =
+                constraints.maxWidth >= 600 &&
+                MediaQuery.textScalerOf(context).scale(14) <= 17;
             return ListView(
               controller: _pageScroll,
               children: [
@@ -671,9 +682,32 @@ class _SkyScreenState extends State<SkyScreen>
                     alignment: WrapAlignment.center,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text(
-                        '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
-                        semanticsLabel: 'Sky time $clockText UTC',
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerLow,
+                          border: Border.all(color: colors.outlineVariant),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
+                            semanticsLabel: 'Sky time $clockText UTC',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  color: _previewBase == null
+                                      ? colors.primary
+                                      : colors.secondary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                          ),
+                        ),
                       ),
                       TextButton.icon(
                         onPressed: _loadingObserver || _savingObserver
@@ -693,6 +727,7 @@ class _SkyScreenState extends State<SkyScreen>
                 ),
                 Wrap(
                   alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 6,
                   children: [
                     OutlinedButton.icon(
@@ -701,8 +736,21 @@ class _SkyScreenState extends State<SkyScreen>
                           : _openTonight,
                       icon: const Icon(Icons.nights_stay_outlined),
                       label: const Text('Tonight'),
+                      style: timeButton.copyWith(
+                        backgroundColor: WidgetStateProperty.resolveWith(
+                          (states) => states.contains(WidgetState.disabled)
+                              ? null
+                              : colors.primaryContainer,
+                        ),
+                        foregroundColor: WidgetStateProperty.resolveWith(
+                          (states) => states.contains(WidgetState.disabled)
+                              ? null
+                              : colors.onPrimaryContainer,
+                        ),
+                      ),
                     ),
                     OutlinedButton(
+                      style: timeButton,
                       onPressed: _offset.inMinutes < -1380
                           ? null
                           : () =>
@@ -710,18 +758,25 @@ class _SkyScreenState extends State<SkyScreen>
                       child: const Text('−1 hour'),
                     ),
                     OutlinedButton(
+                      style: timeButton,
                       onPressed: _previewBase == null
                           ? () => _setPreview(Duration.zero)
                           : _resumeLive,
                       child: Text(_previewBase == null ? 'Pause' : 'Live now'),
                     ),
                     OutlinedButton(
+                      style: timeButton,
                       onPressed: _offset.inMinutes > 1380
                           ? null
                           : () =>
                                 _setPreview(_offset + const Duration(hours: 1)),
                       child: const Text('+1 hour'),
                     ),
+                    if (!_aiming && _previewBase == null)
+                      SizedBox(
+                        width: inlineZoom ? null : constraints.maxWidth,
+                        child: _SkyZoomToolbar(controller: _view),
+                      ),
                   ],
                 ),
                 if (_previewBase != null)
@@ -761,7 +816,8 @@ class _SkyScreenState extends State<SkyScreen>
                       child: Text('$_loadError Tap to retry.'),
                     ),
                   ),
-                if (!_aiming) _SkyZoomToolbar(controller: _view),
+                if (!_aiming && _previewBase != null)
+                  _SkyZoomToolbar(controller: _view),
                 if (_aimNotice case final notice?)
                   Padding(
                     padding: const EdgeInsets.all(8),
@@ -866,6 +922,18 @@ class _SkyScreenState extends State<SkyScreen>
                             const IgnorePointer(
                               child: Center(child: Icon(Icons.add, size: 32)),
                             ),
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: colors.outlineVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -879,6 +947,9 @@ class _SkyScreenState extends State<SkyScreen>
                           ? 'Daylight · Stars plotted by position, not visibility'
                           : '${_lightLabel(light)} · Full sky, including below the geometric horizon',
                       textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),
@@ -1076,7 +1147,13 @@ class _SkyZoomToolbar extends StatelessWidget {
                         controller.value = camera.withZoom(zoom / _mapZoomStep),
               icon: const Icon(Icons.remove),
             ),
-            Text('$label×', semanticsLabel: 'Map zoom $label times'),
+            Text(
+              '$label×',
+              semanticsLabel: 'Map zoom $label times',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
             IconButton(
               tooltip: 'Zoom in',
               style: targetStyle,

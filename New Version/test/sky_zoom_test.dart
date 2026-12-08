@@ -3,6 +3,7 @@ import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_map_gestures.dart';
 import 'package:celestify_features/sky/observer_location.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
+import 'package:celestify_features/ui/celestify_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -69,9 +70,11 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpWidget(
       MaterialApp(
+        theme: celestifyTheme(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(2)),
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
         home: SkyScreen(
@@ -153,9 +156,11 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
+        theme: celestifyTheme(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(2)),
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
         home: SkyScreen(observerStore: _Observer(), catalogBundle: _Fixture()),
@@ -202,9 +207,11 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
+        theme: celestifyTheme(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(1.65)),
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.65)),
           child: child!,
         ),
         home: SkyScreen(observerStore: _Observer(), catalogBundle: _Fixture()),

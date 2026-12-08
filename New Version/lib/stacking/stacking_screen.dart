@@ -154,115 +154,159 @@ class _StackingScreenState extends State<StackingScreen> {
   @override
   Widget build(BuildContext context) {
     final result = _result;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Stacking')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(
-              'Align by stars',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Choose 2–10 JPEG or PNG photos of the same sky field '
-              'at matching dimensions. Rotation, drift, and small zoom changes are corrected. '
-              'Processing stays on this device. Frames up to 12.5 MP are accepted; '
-              'output is capped at 6 MP.',
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
               children: [
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _choose,
-                  icon: const Icon(Icons.collections_outlined),
-                  label: const Text('Choose images'),
-                ),
-                TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                          _frames = createDemoFrames();
-                          _result = null;
-                          _error = null;
-                        }),
-                  child: const Text('Try synthetic demo'),
-                ),
-              ],
-            ),
-            if (_frames.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text('${_frames.length} frames selected'),
-              for (final frame in _frames)
-                Text(frame.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ],
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final blend in StackBlend.values)
-                  ChoiceChip(
-                    label: Text(blend.label),
-                    selected: _blend == blend,
-                    onSelected: _busy
-                        ? null
-                        : (selected) {
-                            if (!selected || _blend == blend) return;
-                            setState(() {
-                              _blend = blend;
-                              _result = null;
-                            });
-                          },
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Align by stars',
+                          style: theme.textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 7),
+                        Text(
+                          'Choose 2–10 JPEG or PNG photos of the same sky field, '
+                          'all the same size. Celestify corrects drift, rotation, and small zoom changes on your device.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            height: 1.44,
+                          ),
+                        ),
+                        const SizedBox(height: 9),
+                        Text(
+                          'Up to 12.5 MP per frame · 6 MP max output',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colors.secondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(_blend.description),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: _frames.length < 2 || _busy ? null : _stack,
-              icon: const Icon(Icons.layers_outlined),
-              label: const Text('Align and stack'),
-            ),
-            if (_busy) const LinearProgressIndicator(),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-              ),
-            if (result != null) ...[
-              const SizedBox(height: 16),
-              Text(
-                '${result.used} of ${_frames.length} frames used · '
-                '${result.width} × ${result.height} px',
-              ),
-              if (result.wasResized)
-                const Text(
-                  'Large inputs were reduced to the working resolution shown above.',
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _choose,
+                      icon: const Icon(Icons.collections_outlined),
+                      label: const Text('Choose images'),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                              _frames = createDemoFrames();
+                              _result = null;
+                              _error = null;
+                            }),
+                      child: const Text('Try synthetic demo'),
+                    ),
+                  ],
                 ),
-              if (result.rejected.isNotEmpty) ...[
+                if (_frames.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text('${_frames.length} frames selected'),
+                  for (final frame in _frames)
+                    Text(
+                      frame.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                ],
+                const SizedBox(height: 16),
+                Text('Blend mode', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final blend in StackBlend.values)
+                      ChoiceChip(
+                        label: Text(blend.label),
+                        labelPadding: const EdgeInsets.symmetric(horizontal: 3),
+                        selected: _blend == blend,
+                        onSelected: _busy
+                            ? null
+                            : (selected) {
+                                if (!selected || _blend == blend) return;
+                                setState(() {
+                                  _blend = blend;
+                                  _result = null;
+                                });
+                              },
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 6),
-                for (final reason in result.rejected) Text('Skipped: $reason'),
+                Text(
+                  _blend.description,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _frames.length < 2 || _busy ? null : _stack,
+                  icon: const Icon(Icons.layers_outlined),
+                  label: const Text('Align and stack'),
+                ),
+                if (_busy) const LinearProgressIndicator(),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      _error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                if (result != null) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    '${result.used} of ${_frames.length} frames used · '
+                    '${result.width} × ${result.height} px',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  if (result.wasResized)
+                    const Text(
+                      'Large inputs were reduced to the working resolution shown above.',
+                    ),
+                  if (result.rejected.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    for (final reason in result.rejected)
+                      Text('Skipped: $reason'),
+                  ],
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: _busy ? null : _save,
+                    icon: const Icon(Icons.download),
+                    label: const Text('Save stacked PNG'),
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(result.png, fit: BoxFit.contain),
+                  ),
+                ],
               ],
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: _busy ? null : _save,
-                icon: const Icon(Icons.download),
-                label: const Text('Save stacked PNG'),
-              ),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.memory(result.png, fit: BoxFit.contain),
-              ),
-            ],
-          ],
+            ),
+          ),
         ),
       ),
     );

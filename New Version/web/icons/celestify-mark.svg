@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-label="Celestify">
+  <rect width="108" height="108" fill="#14223A"/>
+  <g transform="rotate(-29 54 54)">
+    <ellipse cx="54" cy="54" rx="26" ry="12.5" fill="none" stroke="#83C4D8" stroke-width="3.2"/>
+    <circle cx="80" cy="54" r="4" fill="#C6FAED"/>
+  </g>
+  <path d="M54 34C56 46 60 51 70 54C60 57 56 62 54 74C52 62 48 57 38 54C48 51 52 46 54 34Z" fill="#BDF5E6"/>
+</svg>
