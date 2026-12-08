@@ -816,6 +816,10 @@ class _SkyScreenState extends State<SkyScreen>
                                   camera: _view,
                                   labelLayout: _labelLayout,
                                   labelText: _labelText,
+                                  altitudeTextSize: MediaQuery.textScalerOf(
+                                    context,
+                                  ).scale(11),
+                                  showCrosshair: _aiming && _aimReading != null,
                                   selectedId: _selection,
                                   light: light,
                                 ),
@@ -1449,6 +1453,8 @@ class _SkyChart extends CustomPainter {
     required this.camera,
     required this.labelLayout,
     required this.labelText,
+    required this.altitudeTextSize,
+    required this.showCrosshair,
     required this.selectedId,
     required this.light,
   }) : super(repaint: camera);
@@ -1456,6 +1462,8 @@ class _SkyChart extends CustomPainter {
   final ValueNotifier<SkyCamera> camera;
   final SkyLabelLayout labelLayout;
   final _SkyLabelTextCache labelText;
+  final double altitudeTextSize;
+  final bool showCrosshair;
   final String? selectedId;
   final SkyLight? light;
 
@@ -1499,7 +1507,18 @@ class _SkyChart extends CustomPainter {
         Paint()..color = const Color(0xff241d30),
       );
     }
-    final fixed = <Rect>[];
+    // The live altitude badge and compass crosshair sit above the canvas.
+    // Leave them room so a valid chart label is not obscured by the UI.
+    final fixed = <Rect>[
+      Rect.fromLTRB(
+        7,
+        math.max(0.0, size.height - 12 - altitudeTextSize * 1.4),
+        math.min(size.width, 19 + altitudeTextSize * 8.5),
+        size.height - 6,
+      ),
+      if (showCrosshair)
+        Rect.fromCenter(center: bounds.center, width: 28, height: 28),
+    ];
     if (horizon.length >= 2) {
       canvas.drawLine(
         horizon.first,
@@ -1690,6 +1709,8 @@ class _SkyChart extends CustomPainter {
   bool shouldRepaint(covariant _SkyChart oldDelegate) =>
       oldDelegate.points != points ||
       oldDelegate.selectedId != selectedId ||
+      oldDelegate.altitudeTextSize != altitudeTextSize ||
+      oldDelegate.showCrosshair != showCrosshair ||
       oldDelegate.light != light;
 }
 
