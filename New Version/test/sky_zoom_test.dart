@@ -27,6 +27,18 @@ void main() {
           .widget<SkyMapGestures>(find.byType(SkyMapGestures))
           .camera;
       final initialTop = tester.getTopLeft(chart);
+      final viewport = tester.getSize(chart);
+      final mid = viewport.center(Offset.zero);
+      await tester.dragFrom(
+        tester.getCenter(chart) + const Offset(-50, 40),
+        const Offset(100, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(camera.value.upAt(Offset(0, mid.dy), viewport), closeTo(0, 1e-12));
+      expect(
+        camera.value.upAt(Offset(viewport.width, mid.dy), viewport),
+        closeTo(0, 1e-12),
+      );
       for (var i = 0; i < 3; i++) {
         await tester.drag(chart, const Offset(0, -125));
         await tester.pumpAndSettle();
@@ -41,7 +53,9 @@ void main() {
       final afterDiagonal = camera.value.forward;
       await tester.drag(chart, const Offset(-130, 0));
       await tester.pumpAndSettle();
-      expect(camera.value.forward.dot(afterDiagonal), lessThan(.8));
+      expect(camera.value.forward.dot(afterDiagonal), lessThan(.995));
+      expect(camera.value.forward.z, closeTo(afterDiagonal.z, 1e-12));
+      expect(camera.value.right.z, 0);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
@@ -56,9 +70,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: const TextScaler.linear(2)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
         home: SkyScreen(
@@ -140,9 +153,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: const TextScaler.linear(2)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
         home: SkyScreen(observerStore: _Observer(), catalogBundle: _Fixture()),
@@ -190,9 +202,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: const TextScaler.linear(1.65)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.65)),
           child: child!,
         ),
         home: SkyScreen(observerStore: _Observer(), catalogBundle: _Fixture()),

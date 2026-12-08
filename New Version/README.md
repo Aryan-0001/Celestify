@@ -62,7 +62,9 @@ using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
 The Sun, Moon, and all seven other major planets are calculated separately.
-Drag anywhere inside the map to turn the view in any direction, even at 1×.
+Drag inside the map to look in any direction at 1×. Manual drags keep the
+horizon level, and resetting the view centers the horizon facing north. Looking
+up or down moves it naturally, including off-screen near zenith or nadir.
 Swipe outside the map to scroll the page. Pinch or use − and + to zoom (1×
 to 8×). Reset returns to the default north-facing view. Below-horizon
 objects are drawn on a tinted background: these positions are for

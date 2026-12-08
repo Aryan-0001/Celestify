@@ -4,13 +4,13 @@ import 'dart:ui';
 import 'sky_math.dart';
 
 /// An orthonormal camera over the full celestial sphere. World axes are
-/// east, north, and local up. No longitude seam or latitude clamp.
+/// east, north, and local up. Manual panning uses yaw and pitch without roll.
 class SkyCamera {
   const SkyCamera._(this.forward, this.right, this.up, this.zoom);
   static const home = SkyCamera._(
-    SkyDirection(0, .7071067811865476, .7071067811865476),
+    SkyDirection(0, 1, 0),
     SkyDirection(1, 0, 0),
-    SkyDirection(0, -.7071067811865476, .7071067811865476),
+    SkyDirection(0, 0, 1),
     1,
   );
   static const minZoom = 1.0;
@@ -21,8 +21,10 @@ class SkyCamera {
   SkyCamera withZoom(double value) =>
       SkyCamera._(forward, right, up, value.clamp(minZoom, maxZoom));
 
-  // 100-degree horizontal/vertical field across the shorter edge at 1×.
-  double focalLength(Size size) => size.shortestSide * .41955 * zoom;
+  // Rectilinear perspective: 80° across the shorter edge on a square map,
+  // with a 100° cap across the longer edge on very wide/tall displays.
+  double focalLength(Size size) =>
+      math.max(size.shortestSide * .59588, size.longestSide * .41955) * zoom;
 
   SkyDirection ray(Offset p, Size size) {
     final d = p - size.center(Offset.zero);
@@ -56,10 +58,55 @@ class SkyCamera {
     required double targetZoom,
   }) {
     if (size.isEmpty) return this;
-    final next = withZoom(targetZoom);
-    return next._rotateBetween(next.ray(to, size), ray(from, size));
+    final nextZoom = targetZoom.clamp(minZoom, maxZoom);
+    if (from == to && nextZoom == zoom) return this;
+    final center = size.center(Offset.zero);
+    final a = from - center, b = to - center;
+    final before = focalLength(size);
+    final after = before * nextZoom / zoom;
+
+    // Read each drag axis independently: a horizontal drag changes only
+    // heading, even when it starts off center, and cannot tilt the horizon.
+    final yaw = _heading + math.atan2(a.dx, before) - math.atan2(b.dx, after);
+    final pitch =
+        (_pitch + math.atan2(-a.dy, before) - math.atan2(-b.dy, after)).clamp(
+          -math.pi / 2,
+          math.pi / 2,
+        );
+    return _level(yaw, pitch, nextZoom);
   }
 
+  double get _heading => math.atan2(-right.y, right.x);
+  double get _pitch => math.atan2(
+    forward.z,
+    math.sqrt(forward.x * forward.x + forward.y * forward.y),
+  );
+
+  /// Center a target without accumulating the roll of the shortest-arc turn.
+  /// At zenith/nadir heading is undefined, so preserve the last map heading.
+  SkyCamera lookLevel(SkyDirection target) {
+    final horizontal = math.sqrt(target.x * target.x + target.y * target.y);
+    return _level(
+      horizontal < 1e-10 ? _heading : math.atan2(target.x, target.y),
+      math.atan2(target.z, horizontal),
+      zoom,
+    );
+  }
+
+  static SkyCamera _level(double yaw, double pitch, double zoom) {
+    final sinYaw = math.sin(yaw), cosYaw = math.cos(yaw);
+    final cosPitch = math.cos(pitch);
+    final f = SkyDirection(
+      sinYaw * cosPitch,
+      cosYaw * cosPitch,
+      math.sin(pitch),
+    );
+    final r = SkyDirection(cosYaw, -sinYaw, 0);
+    return SkyCamera._(f, r, r.cross(f), zoom);
+  }
+
+  // Shortest-arc transport is for compass follow; physical screen roll is
+  // applied separately and can continue through either pole.
   SkyCamera look(SkyDirection target) => _rotateBetween(forward, target);
 
   SkyCamera _rotateBetween(SkyDirection from, SkyDirection to) {

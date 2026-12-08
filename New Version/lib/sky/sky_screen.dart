@@ -189,7 +189,7 @@ class _SkyScreenState extends State<SkyScreen>
     if (_aiming) _stopAim();
     final camera = _view.value;
     _view.value = camera
-        .look(SkyDirection.fromHorizon(position))
+        .lookLevel(SkyDirection.fromHorizon(position))
         .withZoom(math.max(_targetMapZoom, camera.zoom));
     // The chart can be outside ListView's cache on a short screen.
     if (_chartKey.currentContext == null && _pageScroll.hasClients) {
@@ -500,7 +500,7 @@ class _SkyScreenState extends State<SkyScreen>
                 .firstOrNull
           : selected;
       if (target != null) {
-        _view.value = _view.value.look(frame.direction(target));
+        _view.value = _view.value.lookLevel(frame.direction(target));
       }
     } finally {
       // showSearch returns when popped, before the route's exit animation

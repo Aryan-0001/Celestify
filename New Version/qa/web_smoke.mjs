@@ -294,7 +294,9 @@ async function verifyFullSphereDrag() {
     }
     await send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
   }
-  await locate(/View altitude: 45°/);
+  await locate(/View altitude: 0°/);
+  await drag(110, 0);
+  await locate(/View altitude: 0°/);
   await drag(0, -120);
   await drag(0, -120);
   const below = (await locate(/View altitude: -[0-9]+°/)).label.match(/View altitude: (-?[0-9]+)°/)[1];
@@ -308,7 +310,7 @@ async function verifyFullSphereDrag() {
   const after = await locate(/^Full sky map\./);
   assert.equal(after.y, chart.y, 'map gesture must not scroll the page');
   await tap(/^Reset map zoom$/);
-  await locate(/View altitude: 45°/);
+  await locate(/View altitude: 0°/);
   console.log('Full sphere: real touch drags at 1× went below the horizon, then diagonally without scrolling.');
 }
 

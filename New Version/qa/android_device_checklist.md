@@ -71,9 +71,12 @@ Perform the on-screen steps even if the launch preflight passes.
 
 ### Manual full-sphere map
 
-- With compass mode off and zoom at 1×, drag horizontally, vertically, and
-  diagonally. Drag repeatedly below the horizon and then back above. The chart
-  moves; the page does not scroll from a drag that starts inside it.
+- With compass mode off, reset to 1×. The horizon should run straight through
+  the center. Start a horizontal drag away from center; the horizon should not
+  tilt or change height. Drag vertically and diagonally to look below it and
+  back above. Near straight up or down, the horizon should leave the view and
+  return without flipping as you reverse the drag. A drag that starts inside
+  the map must not scroll the page.
 - Scroll from outside the map, pinch in and out, and rotate the screen. The
   camera orientation stays put on layout changes. Search a below-horizon
   object and tap **Show on map**; it should center but stay marked below
