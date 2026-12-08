@@ -1925,21 +1925,30 @@ class _SkyChart extends CustomPainter {
     final view = camera.value;
     final bounds = Offset.zero & size;
     canvas.drawRect(bounds, Paint()..color = Colors.black);
-    // Keep both sides black; the horizon line still defines altitude zero.
+    // Clip the translucent ground wash to altitudes below zero in the
+    // current camera. Catalog markers and labels are drawn above it.
     final corners = [
       bounds.topLeft,
       bounds.topRight,
       bounds.bottomRight,
       bounds.bottomLeft,
     ];
-    final horizon = <Offset>[];
+    final ground = <Offset>[], horizon = <Offset>[];
     for (var i = 0; i < corners.length; i++) {
       final a = corners[i], b = corners[(i + 1) % corners.length];
       final ha = view.upAt(a, size), hb = view.upAt(b, size);
+      if (ha < 0) ground.add(a);
       if ((ha < 0) != (hb < 0)) {
         final point = Offset.lerp(a, b, ha / (ha - hb))!;
+        ground.add(point);
         horizon.add(point);
       }
+    }
+    if (ground.length >= 3) {
+      canvas.drawPath(
+        Path()..addPolygon(ground, true),
+        Paint()..color = const Color(0x441a854a),
+      );
     }
     // The live altitude badge and compass crosshair sit above the canvas.
     // Leave them room so a valid chart label is not obscured by the UI.

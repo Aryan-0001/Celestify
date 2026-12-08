@@ -17,7 +17,7 @@ import 'package:celestify_features/sky/sky_screen.dart';
 import 'package:celestify_features/sky/tonight_dialog.dart';
 
 void main() {
-  testWidgets('Sky paints true black on both sides of the horizon in daylight', (
+  testWidgets('Sky paints black above and translucent green below the horizon', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 720));
@@ -59,7 +59,13 @@ void main() {
       return samples;
     });
     picture.dispose();
-    expect(sampled!.take(4), everyElement(0x000000ff));
+    expect(sampled!.take(2), everyElement(0x000000ff));
+    for (final below in sampled.skip(2).take(2)) {
+      expect(below & 255, 255);
+      expect((below >> 16) & 255, inInclusiveRange(31, 39));
+      expect((below >> 16) & 255, greaterThan((below >> 24) & 255));
+      expect((below >> 16) & 255, greaterThan((below >> 8) & 255));
+    }
     for (final star in sampled.skip(4)) {
       expect((star >> 24) & 255, (star >> 16) & 255);
       expect((star >> 16) & 255, (star >> 8) & 255);
