@@ -81,6 +81,16 @@ This does not account for moonlight or light pollution. Times are UTC even
 if you enter a location far from the device's timezone. See the bundled
 catalog attribution.
 
+**Tonight** ranks a shortlist of bright stars, deep-sky objects, and planets
+in the next continuous astronomical dark window from the map time. It favors
+higher targets and reduces the rank when the illuminated Moon is high and
+nearby. Windows are approximate 10-minute samples above 30° altitude. Times
+are shown in the device's time zone (not inferred from observer coordinates).
+Tap a result to preview and center the chart at its best sampled time.
+Bookmarks save the target ID on the device; the Saved targets view shows
+saved entries that qualify in the current observing window. No weather,
+terrain, or light pollution forecast is implied.
+
 This is an observing aid, not a telescope pointing solution or an exhaustive
 catalog. The coordinates are approximate; atmospheric refraction, terrain,
 weather, and light pollution are not modeled. Solar System positions use

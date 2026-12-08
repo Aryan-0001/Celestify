@@ -13,6 +13,8 @@ import 'observing_window.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
 import 'sky_search_index.dart';
+import 'tonight.dart';
+import 'tonight_dialog.dart';
 
 const _minMapZoom = 1.0;
 const _maxMapZoom = 8.0;
@@ -29,12 +31,14 @@ class SkyScreen extends StatefulWidget {
     this.catalogBundle,
     this.observerStore,
     this.device = const AndroidSkyDevice(),
+    this.bookmarks = const DeviceTonightBookmarks(),
   });
 
   final DateTime Function()? clock;
   final AssetBundle? catalogBundle;
   final ObserverLocationStore? observerStore;
   final SkyDevice device;
+  final TonightBookmarks bookmarks;
 
   @override
   State<SkyScreen> createState() => _SkyScreenState();
@@ -282,6 +286,38 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     });
     _startClock();
     _refreshSearchSky();
+  }
+
+  Future<void> _openTonight() async {
+    final shortlist = [
+      ..._stars.where((star) => star.magnitude <= 2.5),
+      ..._brightDeepSky,
+    ];
+    final plan = planTonight(_mapTime, _location, shortlist);
+    final selected = await showDialog<TonightTarget>(
+      context: context,
+      builder: (_) => TonightDialog(plan: plan, bookmarks: widget.bookmarks),
+    );
+    if (!mounted || selected == null) return;
+    if (_aiming) _stopAim();
+    setState(() {
+      _selection = selected.object.id;
+      _previewBase = selected.best;
+      _offset = Duration.zero;
+    });
+    _clock?.cancel();
+    _refreshSearchSky();
+    final frame = SkyFrame(selected.best, _lat, _lon);
+    final object = selected.object.isPlanetary
+        ? frame
+              .solarSystem()
+              .where((body) => body.id == selected.object.id)
+              .firstOrNull
+        : selected.object;
+    final size = _viewSize;
+    if (object != null && size != null) {
+      await _showOnMap(frame.position(object), size);
+    }
   }
 
   void _showObservingWindow(SkyObject target) {
@@ -662,6 +698,13 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                   alignment: WrapAlignment.center,
                   spacing: 6,
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: _loading || _loadingObserver
+                          ? null
+                          : _openTonight,
+                      icon: const Icon(Icons.nights_stay_outlined),
+                      label: const Text('Tonight'),
+                    ),
                     OutlinedButton(
                       onPressed: _offset.inMinutes < -1380
                           ? null

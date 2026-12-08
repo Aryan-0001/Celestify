@@ -12,8 +12,42 @@ import 'package:celestify_features/sky/observer_location.dart';
 import 'package:celestify_features/sky/sky_label_layout.dart';
 import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
+import 'package:celestify_features/sky/tonight_dialog.dart';
 
 void main() {
+  testWidgets('Tonight opens a winter target at its best time on the map', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          clock: () => DateTime.utc(2026, 12, 8, 11),
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(
+            deep: '[[1,"Orion Nebula","M42",83.8187,-5.3897,4,"Nebula"]]',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tonight'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Dark period:'), findsOneWidget);
+    expect(find.textContaining('local time zone'), findsOneWidget);
+    final orion = find.widgetWithText(ListTile, 'Orion Nebula');
+    await tester.ensureVisible(orion);
+    await tester.tap(orion);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Preview (paused)'), findsOneWidget);
+    expect(find.byTooltip('Open observing planner'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'device location is not requested on launch, and requires Apply',
     (tester) async {
@@ -1077,4 +1111,14 @@ class _FakeSkyDevice implements SkyDevice {
 
   @override
   Stream<SkyAim> aim(ObserverLocation location) => pointing.stream;
+}
+
+class _MemoryBookmarks implements TonightBookmarks {
+  Set<String> ids = {};
+  @override
+  Future<Set<String>> load() async => {...ids};
+  @override
+  Future<void> save(Set<String> values) async {
+    ids = {...values};
+  }
 }
