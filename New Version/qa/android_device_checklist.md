@@ -49,3 +49,18 @@ The first call just checks that the selected phone has the app. The second
 starts Celestify and checks that its process stays up for two seconds. Neither
 installs, deletes data, changes settings, or proves the Flutter UI works.
 Perform the on-screen steps even if the launch preflight passes.
+
+### Device location and compass
+
+- Open Sky with app location permission revoked. Opening Sky must not prompt.
+  Open the location dialog, choose **Use my location**, deny access, then enter
+  valid manual coordinates and apply. Repeat with approximate and precise
+  permissions; a fix must wait for **Apply location** before saving.
+- Try with system Location off. Verify a clear fallback and manual entry.
+- Outdoors, with a known observer location, compare the compass crosshair to a
+  known direction and altitude. Rotate the display at the same physical aim:
+  pointing should not turn with the UI. Aim below the horizon, then above it.
+  Try near metal and verify the low-accuracy notice when Android reports it.
+- Toggle the compass off, then confirm manual gestures work again. Background
+  and resume the app in compass mode. Repeat on a device without a suitable
+  rotation sensor if available.

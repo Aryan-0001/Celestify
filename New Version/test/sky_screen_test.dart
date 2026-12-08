@@ -7,12 +7,123 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:celestify_features/sky/device_sky.dart';
 import 'package:celestify_features/sky/observer_location.dart';
 import 'package:celestify_features/sky/sky_label_layout.dart';
 import 'package:celestify_features/sky/sky_math.dart';
 import 'package:celestify_features/sky/sky_screen.dart';
 
 void main() {
+  testWidgets(
+    'device location is not requested on launch, and requires Apply',
+    (tester) async {
+      final device = _FakeSkyDevice();
+      final store = _MemoryObserverStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SkyScreen(
+            device: device,
+            observerStore: store,
+            catalogBundle: _TestCatalogs(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(device.requests, 0);
+      await tester.tap(find.byTooltip('Set observer location'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use my location'));
+      await tester.pumpAndSettle();
+      expect(device.requests, 1);
+      expect(await store.load(), isNull);
+      await tester.tap(find.text('Apply location'));
+      await tester.pumpAndSettle();
+      expect((await store.load())?.latitude, 27);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('denied device location leaves manual coordinates usable', (
+    tester,
+  ) async {
+    final device = _FakeSkyDevice()..deny = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          device: device,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Set observer location'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use my location'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('permission was denied'), findsOneWidget);
+    expect(
+      tester.widget<TextFormField>(find.byType(TextFormField).first).enabled,
+      isTrue,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('pointing pans chart; disabling restores manual mode', (
+    tester,
+  ) async {
+    final device = _FakeSkyDevice();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          device: device,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final viewer = find.byType(InteractiveViewer);
+    final controller = tester
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    expect(controller.value.isIdentity(), isTrue);
+    await tester.tap(find.byTooltip('Follow phone compass'));
+    await tester.pumpAndSettle();
+    device.pointing.add((azimuth: 90, altitude: 25, reliable: true));
+    await tester.pumpAndSettle();
+    expect(controller.value.getMaxScaleOnAxis(), 3);
+    expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isFalse);
+    device.pointing.add((azimuth: 180, altitude: 20, reliable: false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('accuracy is low'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop following phone'));
+    await tester.pumpAndSettle();
+    expect(controller.value.isIdentity(), isTrue);
+    expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isTrue);
+    expect(device.pointing.hasListener, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('no compass reading returns to manual mode', (tester) async {
+    final device = _FakeSkyDevice();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkyScreen(
+          device: device,
+          observerStore: _MemoryObserverStore(),
+          catalogBundle: _TestCatalogs(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Follow phone compass'));
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.textContaining('No compass signal'), findsOneWidget);
+    expect(device.pointing.hasListener, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('search can be dismissed repeatedly before selecting', (
     tester,
   ) async {
@@ -947,4 +1058,23 @@ class _RetriableCatalogs extends _TestCatalogs {
     if (key.endsWith('sky_stars.json')) retry = true;
     super.evict(key);
   }
+}
+
+class _FakeSkyDevice implements SkyDevice {
+  final pointing = StreamController<SkyAim>.broadcast();
+  int requests = 0;
+  bool deny = false;
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<ObserverLocation> locate() async {
+    requests++;
+    if (deny) throw PlatformException(code: 'denied');
+    return ObserverLocation.tryCreate(27, 78)!;
+  }
+
+  @override
+  Stream<SkyAim> aim(ObserverLocation location) => pointing.stream;
 }

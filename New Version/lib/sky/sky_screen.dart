@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'device_sky.dart';
 import 'nearby_sky_objects.dart';
 import 'observer_location.dart';
 import 'observing_window.dart';
@@ -27,11 +28,13 @@ class SkyScreen extends StatefulWidget {
     this.clock,
     this.catalogBundle,
     this.observerStore,
+    this.device = const AndroidSkyDevice(),
   });
 
   final DateTime Function()? clock;
   final AssetBundle? catalogBundle;
   final ObserverLocationStore? observerStore;
+  final SkyDevice device;
 
   @override
   State<SkyScreen> createState() => _SkyScreenState();
@@ -71,6 +74,87 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   bool _loadingObserver = true;
   bool _savingObserver = false;
   String? _observerNotice;
+  StreamSubscription<SkyAim>? _aimStream;
+  Matrix4? _manualView;
+  SkyAim? _aimReading;
+  String? _aimNotice;
+  Timer? _aimDeadline;
+  bool get _aiming => _manualView != null;
+
+  void _stopAim({String? notice}) {
+    _aimDeadline?.cancel();
+    unawaited(_aimStream?.cancel());
+    _aimStream = null;
+    final manual = _manualView;
+    if (manual != null) _view.value = manual;
+    setState(() {
+      _manualView = null;
+      _aimReading = null;
+      _aimNotice = notice;
+    });
+  }
+
+  void _centerAim(SkyAim reading, double size) {
+    if (reading.altitude < 0 || size <= 0) return;
+    final target = _plot(
+      Horizon(reading.azimuth, reading.altitude),
+      Size.square(size),
+    );
+    const zoom = 3.0;
+    final x = size / 2 - zoom * target.dx;
+    final y = size / 2 - zoom * target.dy;
+    final prior = _view.value.getTranslation();
+    if (_view.value.getMaxScaleOnAxis() == zoom &&
+        (Offset(prior.x, prior.y) - Offset(x, y)).distance < 1.5) {
+      return;
+    }
+    _view.value = Matrix4.diagonal3Values(zoom, zoom, 1)
+      ..setTranslationRaw(x, y, 0);
+  }
+
+  void _toggleAim() {
+    if (_aiming) {
+      _stopAim();
+      return;
+    }
+    setState(() {
+      _manualView = _view.value.clone();
+      _aimNotice = 'Waiting for the phone compass…';
+    });
+    _aimDeadline = Timer(const Duration(seconds: 6), () {
+      if (mounted && _aiming && _aimReading == null) {
+        _stopAim(notice: 'No compass signal. Drag the map or try again.');
+      }
+    });
+    _aimStream = widget.device
+        .aim(_location)
+        .listen(
+          (reading) {
+            if (!mounted || !_aiming) return;
+            _aimDeadline?.cancel();
+            final notice = !reading.reliable
+                ? 'Compass accuracy is low. Move away from metal and calibrate your phone.'
+                : reading.altitude < 0
+                ? 'Point the back of your phone above the horizon.'
+                : 'Follow phone · approximate pointing';
+            final wasAbove = (_aimReading?.altitude ?? -1) >= 0;
+            _aimReading = reading;
+            if (_aimNotice != notice || wasAbove != (reading.altitude >= 0)) {
+              setState(() => _aimNotice = notice);
+            }
+            if (_viewSize case final size?) _centerAim(reading, size);
+          },
+          onError: (Object _) {
+            if (mounted && _aiming) {
+              _stopAim(
+                notice:
+                    'Phone compass unavailable. You can still drag the map.',
+              );
+            }
+          },
+        );
+  }
+
   double _magnitude = 5;
   int _catalogRequest = 0;
   int _searchRequest = 0;
@@ -90,6 +174,12 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       _pendingViewSize = null;
       final before = _viewSize!;
       _viewSize = size;
+      if (_aiming) {
+        // A pre-compass pan belongs to the previous chart size.
+        _manualView = Matrix4.identity();
+        if (_aimReading case final reading?) _centerAim(reading, size);
+        return;
+      }
       final matrix = _view.value;
       if (before == size || matrix.isIdentity()) return;
       if (before <= 0 || size <= 0) {
@@ -109,6 +199,7 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showOnMap(Horizon position, double chartSize) async {
+    if (_aiming) _stopAim();
     final zoom = math.max(_targetMapZoom, _view.value.getMaxScaleOnAxis());
     _view.value = _centerChart(
       _plot(position, Size.square(chartSize)),
@@ -266,6 +357,8 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _clock?.cancel();
     _observerDeadline?.cancel();
+    _aimDeadline?.cancel();
+    unawaited(_aimStream?.cancel());
     _view.dispose();
     _pageScroll.dispose();
     super.dispose();
@@ -344,10 +437,12 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
       context: context,
       builder: (_) => _ObserverDialog(
         location: _location,
+        device: widget.device,
         canReset: _customObserver != null || _observerNotice != null,
       ),
     );
     if (!mounted || answer == null) return;
+    if (_aiming) _stopAim();
     setState(() {
       _customObserver = answer.location;
       _savingObserver = true;
@@ -504,6 +599,16 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
             onPressed: _loading ? null : () => _search(bodies),
             icon: const Icon(Icons.search),
           ),
+          if (widget.device.supported)
+            IconButton(
+              tooltip: _aiming
+                  ? 'Stop following phone'
+                  : 'Follow phone compass',
+              isSelected: _aiming,
+              onPressed: _loadingObserver ? null : _toggleAim,
+              icon: const Icon(Icons.explore_outlined),
+              selectedIcon: const Icon(Icons.explore),
+            ),
           IconButton(
             tooltip: 'Set observer location',
             onPressed: _loadingObserver || _savingObserver ? null : _observer,
@@ -616,63 +721,82 @@ class _SkyScreenState extends State<SkyScreen> with WidgetsBindingObserver {
                       child: Text('$_loadError Tap to retry.'),
                     ),
                   ),
-                _SkyZoomToolbar(controller: _view, chartSize: chartSize),
+                if (!_aiming)
+                  _SkyZoomToolbar(controller: _view, chartSize: chartSize),
+                if (_aimNotice case final notice?)
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(notice, textAlign: TextAlign.center),
+                  ),
                 Center(
                   child: SizedBox.square(
                     key: _chartKey,
                     dimension: chartSize,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(14),
-                      child: InteractiveViewer(
-                        // Cancel any old-size gesture inertia on rotation.
-                        key: ValueKey(chartSize),
-                        transformationController: _view,
-                        minScale: _minMapZoom,
-                        maxScale: _maxMapZoom,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapUp: (d) {
-                            // InteractiveViewer transforms hit-test coordinates
-                            // into child space. Keep the hit target screen-sized.
-                            final labelId = _labelLayout.hit(d.localPosition);
-                            if (labelId != null &&
-                                visible.any(
-                                  (entry) => entry.$1.id == labelId,
-                                )) {
-                              setState(() => _selection = labelId);
-                              return;
-                            }
-                            SkyObject? nearest;
-                            var best = 21 / _view.value.getMaxScaleOnAxis();
-                            for (final point in visible) {
-                              final delta =
-                                  (_plot(point.$2, Size.square(chartSize)) -
-                                          d.localPosition)
-                                      .distance;
-                              if (delta < best) {
-                                best = delta;
-                                nearest = point.$1;
-                              }
-                            }
-                            final picked = nearest;
-                            if (picked != null) {
-                              setState(() => _selection = picked.id);
-                            }
-                          },
-                          child: CustomPaint(
-                            painter: _SkyChart(
-                              points: visible,
-                              labelLayout: _labelLayout,
-                              selectedId: _selection,
-                              light: light,
-                            ),
-                            child: Semantics(
-                              label:
-                                  'Horizon map. North is up. Use search to select an object by name.',
-                              child: const SizedBox.expand(),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          InteractiveViewer(
+                            panEnabled: !_aiming,
+                            scaleEnabled: !_aiming,
+                            // Cancel any old-size gesture inertia on rotation.
+                            key: ValueKey(chartSize),
+                            transformationController: _view,
+                            minScale: _minMapZoom,
+                            maxScale: _maxMapZoom,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (d) {
+                                // InteractiveViewer transforms hit-test coordinates
+                                // into child space. Keep the hit target screen-sized.
+                                final labelId = _labelLayout.hit(
+                                  d.localPosition,
+                                );
+                                if (labelId != null &&
+                                    visible.any(
+                                      (entry) => entry.$1.id == labelId,
+                                    )) {
+                                  setState(() => _selection = labelId);
+                                  return;
+                                }
+                                SkyObject? nearest;
+                                var best = 21 / _view.value.getMaxScaleOnAxis();
+                                for (final point in visible) {
+                                  final delta =
+                                      (_plot(point.$2, Size.square(chartSize)) -
+                                              d.localPosition)
+                                          .distance;
+                                  if (delta < best) {
+                                    best = delta;
+                                    nearest = point.$1;
+                                  }
+                                }
+                                final picked = nearest;
+                                if (picked != null) {
+                                  setState(() => _selection = picked.id);
+                                }
+                              },
+                              child: CustomPaint(
+                                painter: _SkyChart(
+                                  points: visible,
+                                  labelLayout: _labelLayout,
+                                  selectedId: _selection,
+                                  light: light,
+                                ),
+                                child: Semantics(
+                                  label:
+                                      'Horizon map. North is up. Use search to select an object by name.',
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          if (_aiming && (_aimReading?.altitude ?? -1) >= 0)
+                            const IgnorePointer(
+                              child: Center(child: Icon(Icons.add, size: 32)),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -899,7 +1023,12 @@ class _ObserverEdit {
 }
 
 class _ObserverDialog extends StatefulWidget {
-  const _ObserverDialog({required this.location, required this.canReset});
+  const _ObserverDialog({
+    required this.location,
+    required this.canReset,
+    required this.device,
+  });
+  final SkyDevice device;
   final ObserverLocation location;
   final bool canReset;
 
@@ -909,6 +1038,40 @@ class _ObserverDialog extends StatefulWidget {
 
 class _ObserverDialogState extends State<_ObserverDialog> {
   final _form = GlobalKey<FormState>();
+  bool _locating = false;
+  String? _locationMessage;
+
+  Future<void> _locate() async {
+    setState(() {
+      _locating = true;
+      _locationMessage = 'Getting your device location…';
+    });
+    try {
+      final location = await widget.device.locate();
+      if (!mounted) return;
+      _lat.text = location.latitude.toStringAsFixed(5);
+      _lon.text = location.longitude.toStringAsFixed(5);
+      setState(
+        () => _locationMessage =
+            'Location found. Tap Apply location to use and save it.',
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _locationMessage = switch (error) {
+          PlatformException(code: 'denied') =>
+            'Location permission was denied. Enter coordinates instead, or allow access in Android Settings.',
+          PlatformException(code: 'timeout') =>
+            'No location fix. Try outdoors or enter coordinates manually.',
+          _ =>
+            'Device location is unavailable. Turn on Android Location or enter coordinates manually.',
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
   late final TextEditingController _lat = TextEditingController(
     text: widget.location.latitude.toString(),
   );
@@ -946,7 +1109,16 @@ class _ObserverDialogState extends State<_ObserverDialog> {
               'Latitude: north positive. Longitude: east positive. '
               'Celestify uses these coordinates offline.',
             ),
+            if (widget.device.supported)
+              TextButton.icon(
+                onPressed: _locating ? null : _locate,
+                icon: const Icon(Icons.my_location),
+                label: const Text('Use my location'),
+              ),
+            if (_locationMessage case final message?)
+              Semantics(liveRegion: true, child: Text(message)),
             TextFormField(
+              enabled: !_locating,
               controller: _lat,
               decoration: const InputDecoration(labelText: 'Latitude'),
               keyboardType: const TextInputType.numberWithOptions(
@@ -956,6 +1128,7 @@ class _ObserverDialogState extends State<_ObserverDialog> {
               validator: (value) => _coordinate(value, 90),
             ),
             TextFormField(
+              enabled: !_locating,
               controller: _lon,
               decoration: const InputDecoration(labelText: 'Longitude'),
               keyboardType: const TextInputType.numberWithOptions(
@@ -978,16 +1151,18 @@ class _ObserverDialogState extends State<_ObserverDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () {
-            if (!_form.currentState!.validate()) return;
-            final location = ObserverLocation.tryCreate(
-              double.tryParse(_lat.text.trim().replaceAll(',', '.')),
-              double.tryParse(_lon.text.trim().replaceAll(',', '.')),
-            );
-            if (location != null) {
-              Navigator.pop(context, _ObserverEdit(location));
-            }
-          },
+          onPressed: _locating
+              ? null
+              : () {
+                  if (!_form.currentState!.validate()) return;
+                  final location = ObserverLocation.tryCreate(
+                    double.tryParse(_lat.text.trim().replaceAll(',', '.')),
+                    double.tryParse(_lon.text.trim().replaceAll(',', '.')),
+                  );
+                  if (location != null) {
+                    Navigator.pop(context, _ObserverEdit(location));
+                  }
+                },
           child: const Text('Apply location'),
         ),
       ],

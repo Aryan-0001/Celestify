@@ -32,7 +32,20 @@ Manual coordinates are kept locally on this device (in this site's
 browser storage on web) and restored the next time you open Sky. If no
 valid saved location is available, Sky shows New Delhi as an explicit
 default. Open the location dialog to reset your coordinates. No GPS
-permission or network connection is needed for this setting. Android backup
+permission or network connection is needed for manual coordinates. On Android,
+**Use my location** in the location dialog asks for a one-time foreground device
+fix; the coordinates are only saved when you tap **Apply location**. Denied
+permission or an unavailable fix leaves manual entry available. The app does not
+request background location.
+
+Tap the compass button on Android to follow the direction the back of the phone
+is pointing, using the rotation-vector sensor and local magnetic declination.
+The map remains north-up, with a crosshair at the center while pointing above
+the horizon. This is approximate: follow the low-accuracy warning, and use the
+manual chart if the device lacks a suitable sensor. Tap the compass again to
+restore manual pan and zoom.
+
+Android backup
 rules exclude the observer settings from Auto Backup and Android device
 transfer, so you can set them again on a new device. Search
 for an object to see its coordinates even when it is below the horizon.
