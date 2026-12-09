@@ -23,8 +23,9 @@ ObservingWindow? observingWindow(
   SkyObject target,
   DateTime start,
   double latitude,
-  double longitude,
-) {
+  double longitude, {
+  bool includeDarkness = true,
+}) {
   start = start.toUtc();
   double altitude(DateTime instant) {
     final frame = SkyFrame(instant, latitude, longitude);
@@ -36,7 +37,7 @@ ObservingWindow? observingWindow(
   }
 
   final geometric = scanAltitudeWindow(start, altitude);
-  if (geometric == null) return null;
+  if (geometric == null || !includeDarkness) return geometric;
 
   double darkness(DateTime instant) {
     final frame = SkyFrame(instant, latitude, longitude);

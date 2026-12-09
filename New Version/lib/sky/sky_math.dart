@@ -1,5 +1,8 @@
 import 'dart:math' as math;
 
+import 'solar_lunar_series.dart';
+import 'solar_planet_series.dart';
+
 const _degrees = math.pi / 180;
 double _rad(double degrees) => degrees * _degrees;
 double _deg(double radians) => radians / _degrees;
@@ -75,7 +78,12 @@ class SkyObject {
     this.isPlanetary = false,
     this.distanceEarthRadii,
     this.deepSkyType,
-  }) : _catalogVector = null;
+    this.distancePc,
+    this.majorArcmin,
+    this.minorArcmin,
+    double? apparentMagnitude,
+  }) : _apparentMagnitude = apparentMagnitude,
+       _catalogVector = null;
 
   SkyObject._catalog(
     this.id,
@@ -84,7 +92,11 @@ class SkyObject {
     this.position,
     this.magnitude, {
     this.deepSkyType,
-  }) : isPlanetary = false,
+    this.distancePc,
+    this.majorArcmin,
+    this.minorArcmin,
+  }) : _apparentMagnitude = null,
+       isPlanetary = false,
        distanceEarthRadii = null,
        _catalogVector = _unitVector(position);
 
@@ -105,6 +117,26 @@ class SkyObject {
   final bool isPlanetary;
   final double? distanceEarthRadii;
   final String? deepSkyType;
+  final double? distancePc;
+  final double? majorArcmin, minorArcmin;
+  final double? _apparentMagnitude;
+
+  /// Modeled Earth-center range; no observer-location dependence.
+  double? get distanceAu => distanceEarthRadii == null
+      ? null
+      : distanceEarthRadii! * _earthEquatorialRadiusKm / _kmPerAu;
+
+  /// Modeled equatorial diameter at the Earth-center distance, excluding rings.
+  double? get angularDiameterArcsec {
+    final radius = _solarRadiiKm[id], distance = distanceEarthRadii;
+    if (!isPlanetary || radius == null || distance == null) return null;
+    return 7200 *
+        _deg(math.asin(radius / (_earthEquatorialRadiusKm * distance)));
+  }
+
+  double? get apparentMagnitude => isPlanetary
+      ? _apparentMagnitude
+      : (magnitude.isFinite ? magnitude : null);
   final (double, double, double)? _catalogVector;
   bool get isDeepSky => deepSkyType != null;
 
@@ -114,6 +146,7 @@ class SkyObject {
     (row[2] as String).isEmpty ? '' : 'HIP ${row[2]}',
     Equatorial((row[3] as num).toDouble(), (row[4] as num).toDouble()),
     (row[5] as num).toDouble(),
+    distancePc: _optionalNumber(row, 6),
   );
 
   static SkyObject fromOpenNgc(List<dynamic> row) => SkyObject._catalog(
@@ -123,7 +156,12 @@ class SkyObject {
     Equatorial((row[3] as num).toDouble(), (row[4] as num).toDouble()),
     (row[5] as num?)?.toDouble() ?? double.infinity,
     deepSkyType: row[6] as String,
+    majorArcmin: _optionalNumber(row, 7),
+    minorArcmin: _optionalNumber(row, 8),
   );
+
+  static double? _optionalNumber(List<dynamic> row, int index) =>
+      row.length > index ? (row[index] as num?)?.toDouble() : null;
 }
 
 class SkyFrame {
@@ -148,6 +186,13 @@ class SkyFrame {
   final double centuries;
   final double sidereal;
   late final double _ze, _z, _theta, _sinTheta, _cosTheta, _sinLat, _cosLat;
+  late final _observerRadius =
+      1 / math.sqrt(1 - _earthEccentricitySquared * _sinLat * _sinLat);
+  late final _observerNorth =
+      -_observerRadius * _earthEccentricitySquared * _sinLat * _cosLat;
+  late final _observerUp =
+      _observerRadius * (1 - _earthEccentricitySquared * _sinLat * _sinLat);
+
   late final double _sinZe = math.sin(_ze);
   late final double _cosZe = math.cos(_ze);
   late final double _cosHourZero = math.cos(_rad(sidereal) - _z);
@@ -185,11 +230,14 @@ class SkyFrame {
     final dSin = math.sin(d);
     final dCosHCos = dCos * math.cos(h);
     final e = -dCos * math.sin(h);
-    final n = dSin * _cosLat - dCosHCos * _sinLat;
+    var n = dSin * _cosLat - dCosHCos * _sinLat;
     var u = dSin * _sinLat + dCosHCos * _cosLat;
-    // Observer assumed at sea level on a spherical Earth. Correct parallax
-    // in the radial direction; most important for the nearby Moon.
-    if (distanceEarthRadii != null) u -= 1 / distanceEarthRadii;
+    // WGS84 sea-level geodetic observer. Subtract the observer from the
+    // geocentric vector before dividing by its norm (lunar parallax ~1°).
+    if (distanceEarthRadii != null) {
+      n -= _observerNorth / distanceEarthRadii;
+      u -= _observerUp / distanceEarthRadii;
+    }
     return _horizon(e, n, u);
   }
 
@@ -235,197 +283,323 @@ class SkyFrame {
     return p.alt >= 0 ? p : null;
   }
 
-  bool get _hasSolarSystem => instant.year >= 1800 && instant.year <= 2050;
+  bool get _hasSolarSystem =>
+      instant.toUtc().year >= 1800 && instant.toUtc().year <= 2050;
 
-  SkyObject _sunFromEarth((double, double, double) earth) => SkyObject(
-    'sun',
-    'Sun',
-    '',
-    _vectorToEq(-earth.$1, -earth.$2, -earth.$3),
-    -26,
-    isPlanetary: true,
-  );
+  late final double _ttDays =
+      julianDay(instant) - 2451545 + _deltaT(instant) / 86400;
+  late final _earth = heliocentricPlanet('earth', _ttDays);
 
-  /// The same approximate Sun as [solarSystem] without calculating planets.
-  SkyObject? sun() => _hasSolarSystem
-      ? _sunFromEarth(_orbits['Earth']!.vector(centuries))
-      : null;
+  late final SkyObject? _sun = _hasSolarSystem ? _makeSun() : null;
 
-  List<SkyObject> solarSystem() {
-    if (!_hasSolarSystem) return [];
-    final earth = _orbits['Earth']!.vector(centuries);
-    final list = <SkyObject>[_sunFromEarth(earth), _moon(julianDay(instant))];
-    for (final entry in _orbits.entries) {
-      if (entry.key == 'Earth') continue;
-      final p = entry.value.vector(centuries);
-      list.add(
-        SkyObject(
-          entry.key.toLowerCase(),
-          entry.key,
-          '',
-          _vectorToEq(p.$1 - earth.$1, p.$2 - earth.$2, p.$3 - earth.$3),
-          0,
-          isPlanetary: true,
-        ),
-      );
-    }
-    return list;
-  }
-}
-
-Equatorial _vectorToEq(
-  double x,
-  double y,
-  double z, {
-  double obliquity = 23.43928,
-}) {
-  final ep = _rad(obliquity);
-  final q = y * math.cos(ep) - z * math.sin(ep);
-  final r = y * math.sin(ep) + z * math.cos(ep);
-  return Equatorial(
-    wrapDegrees(_deg(math.atan2(q, x))),
-    _deg(math.atan2(r, math.sqrt(x * x + q * q))),
-  );
-}
-
-double _eccentric(double m, double e) {
-  var v = m;
-  for (int i = 0; i < 9; i++) {
-    final step = (v - e * math.sin(v) - m) / (1 - e * math.cos(v));
-    v -= step;
-    if (step.abs() < 1e-13) break;
-  }
-  return v;
-}
-
-class _Orbit {
-  const _Orbit(this.base, this.rate);
-  final List<double> base, rate;
-  (double, double, double) vector(double t) {
-    double v(int index) => base[index] + rate[index] * t;
-    final a = v(0), e = v(1), i = _rad(v(2)), node = _rad(v(5));
-    final w = _rad(v(4) - v(5));
-    final m = _rad(wrapDegrees(v(3) - v(4) + 180) - 180);
-    final ecc = _eccentric(m, e);
-    final x = a * (math.cos(ecc) - e),
-        y = a * math.sqrt(1 - e * e) * math.sin(ecc);
-    final u = x * math.cos(w) - y * math.sin(w),
-        p = x * math.sin(w) + y * math.cos(w);
-    return (
-      u * math.cos(node) - p * math.cos(i) * math.sin(node),
-      u * math.sin(node) + p * math.cos(i) * math.cos(node),
-      p * math.sin(i),
+  SkyObject _makeSun() {
+    final vector = _earth.scale(-1);
+    final range = vector.length;
+    return SkyObject(
+      'sun',
+      'Sun',
+      '',
+      _equatorialVector(vector),
+      -26,
+      isPlanetary: true,
+      distanceEarthRadii: _toEarthRadii(range),
+      apparentMagnitude: -26.76 + _distanceMagnitude(range),
     );
   }
+
+  /// The same approximate Sun as [solarSystem] without calculating planets.
+  SkyObject? sun() => _sun;
+
+  SkyObject _makeMoon(SkyObject sun) {
+    final (position, radiusEarthRadii) = _lunarGeometry(_ttDays);
+    final moonRange = radiusEarthRadii * _earthEquatorialRadiusKm / _kmPerAu;
+    final moonToEarth = _equatorialCartesian(position, -moonRange);
+    final moonToSun = _equatorialCartesian(
+      ofDate(sun.position),
+      sun.distanceAu!,
+    ).minus(moonToEarth.scale(-1));
+    final phase = _angle(moonToEarth, moonToSun);
+    // Krisciunas & Schaefer 1991, Eq. 9; avoid near-new extrapolation.
+    final phase2 = phase * phase;
+    final magnitude = phase > 170
+        ? null
+        : -12.73 +
+              .026 * phase +
+              4e-9 * phase2 * phase2 +
+              _distanceMagnitude(
+                moonToSun.length * moonRange * _kmPerAu / 385000.6,
+              );
+    return SkyObject(
+      'moon',
+      'Moon',
+      'Luna',
+      position,
+      -12,
+      isPlanetary: true,
+      distanceEarthRadii: radiusEarthRadii,
+      apparentMagnitude: magnitude,
+    );
+  }
+
+  SkyObject _makePlanet(String id) {
+    var planet = heliocentricPlanet(id, _ttDays);
+    // Iterate for retarded target position while holding Earth at reception.
+    // For this chart the remaining barycentric light-time terms are negligible.
+    for (var i = 0; i < 2; i++) {
+      final lightDays = planet.minus(_earth).length / 173.1446326846693;
+      planet = heliocentricPlanet(id, _ttDays - lightDays);
+    }
+    final fromEarth = planet.minus(_earth);
+    final distance = fromEarth.length;
+    final phase = _angle(fromEarth, planet);
+    final brightness = _planetMagnitude(id, phase, planet, fromEarth, _ttDays);
+    return SkyObject(
+      id,
+      id[0].toUpperCase() + id.substring(1),
+      '',
+      _equatorialVector(fromEarth),
+      0,
+      isPlanetary: true,
+      distanceEarthRadii: _toEarthRadii(distance),
+      apparentMagnitude: brightness,
+    );
+  }
+
+  late final List<SkyObject> _solarSystem = List.unmodifiable([
+    if (_sun case final sun?) ...[
+      sun,
+      _makeMoon(sun),
+      for (final id in solarPlanetIds) _makePlanet(id),
+    ],
+  ]);
+
+  List<SkyObject> solarSystem() => _solarSystem;
 }
 
-// JPL Table 1: 1800 to 2050. Approximation: UTC for ephemeris time, EM
-// barycenter for Earth center, no light-time or annual aberration correction.
-// https://ssd.jpl.nasa.gov/planets/approx_pos.html
-const _orbits = <String, _Orbit>{
-  'Mercury': _Orbit(
-    [.38709927, .20563593, 7.00497902, 252.25032350, 77.45779628, 48.33076593],
-    [.00000037, .00001906, -.00594749, 149472.67411175, .16047689, -.12534081],
-  ),
-  'Venus': _Orbit(
-    [.72333566, .00677672, 3.39467605, 181.97909950, 131.60246718, 76.67984255],
-    [.00000390, -.00004107, -.00078890, 58517.81538729, .00268329, -.27769418],
-  ),
-  'Earth': _Orbit(
-    [1.00000261, .01671123, -.00001531, 100.46457166, 102.93768193, 0],
-    [.00000562, -.00004392, -.01294668, 35999.37244981, .32327364, 0],
-  ),
-  'Mars': _Orbit(
-    [1.52371034, .09339410, 1.84969142, -4.55343205, -23.94362959, 49.55953891],
-    [.00001847, .00007882, -.00813131, 19140.30268499, .44441088, -.29257343],
-  ),
-  'Jupiter': _Orbit(
-    [5.20288700, .04838624, 1.30439695, 34.39644051, 14.72847983, 100.47390909],
-    [-.00011607, -.00013253, -.00183714, 3034.74612775, .21252668, .20469106],
-  ),
-  'Saturn': _Orbit(
-    [9.53667594, .05386179, 2.48599187, 49.95424423, 92.59887831, 113.66242448],
-    [-.00125060, -.00050991, .00193609, 1222.49362201, -.41897216, -.28867794],
-  ),
-  'Uranus': _Orbit(
-    [
-      19.18916464,
-      .04725744,
-      .77263783,
-      313.23810451,
-      170.95427630,
-      74.01692503,
-    ],
-    [-.00196176, -.00004397, -.00242939, 428.48202785, .40805281, .04240589],
-  ),
-  'Neptune': _Orbit(
-    [
-      30.06992276,
-      .00859048,
-      1.77004347,
-      -55.12002969,
-      44.96476227,
-      131.78422574,
-    ],
-    [.00026291, .00005105, .00035372, 218.45945325, -.32241464, -.00508664],
-  ),
+// Astronomical unit and Sun radius: IAU 2012 B2 / IAU 2015 B3.
+// WGS84 sea-level Earth figure; planetary equatorial radii from NASA/JPL.
+const _kmPerAu = 149597870.7;
+const _earthEquatorialRadiusKm = 6378.137;
+const _earthEccentricitySquared = .0066943799901413165;
+const _solarRadiiKm = {
+  'sun': 695700.0,
+  'moon': 1738.1,
+  'mercury': 2440.53,
+  'venus': 6051.8,
+  'mars': 3396.19,
+  'jupiter': 71492.0,
+  'saturn': 60268.0,
+  'uranus': 25559.0,
+  'neptune': 24764.0,
 };
 
-// Low-precision lunar elements and dominant perturbations, Paul Schlyter,
-// https://stjarnhimlen.se/comp/ppcomp.html (sections 4, 9 and 12).
-SkyObject _moon(double jd) {
-  final d = jd - 2451543.5;
-  final node = wrapDegrees(125.1228 - .0529538083 * d);
-  final w = wrapDegrees(318.0634 + .1643573223 * d);
-  final m = wrapDegrees(115.3654 + 13.0649929509 * d);
-  final ms = wrapDegrees(356.0470 + .9856002585 * d);
-  final ls = ms + 282.9404 + 4.70935e-5 * d;
-  final lm = m + w + node, elong = lm - ls, f = lm - node;
-  final p = _Orbit(
-    [60.2666, .0549, 5.1454, lm, w + node, node],
-    [0, 0, 0, 0, 0, 0],
-  ).vector(0);
-  double sin(double v) => math.sin(_rad(v));
-  double cos(double v) => math.cos(_rad(v));
-  final xy = math.sqrt(p.$1 * p.$1 + p.$2 * p.$2);
-  final lon =
-      _deg(math.atan2(p.$2, p.$1)) -
-      1.274 * sin(m - 2 * elong) +
-      .658 * sin(2 * elong) -
-      .186 * sin(ms) -
-      .059 * sin(2 * m - 2 * elong) -
-      .057 * sin(m - 2 * elong + ms) +
-      .053 * sin(m + 2 * elong) +
-      .046 * sin(2 * elong - ms) +
-      .041 * sin(m - ms) -
-      .035 * sin(elong) -
-      .031 * sin(m + ms) -
-      .015 * sin(2 * f - 2 * elong) +
-      .011 * sin(m - 4 * elong);
-  final lat =
-      _deg(math.atan2(p.$3, xy)) -
-      .173 * sin(f - 2 * elong) -
-      .055 * sin(m - f - 2 * elong) -
-      .046 * sin(m + f - 2 * elong) +
-      .033 * sin(f + 2 * elong) +
-      .017 * sin(2 * m + f);
-  final radius =
-      math.sqrt(xy * xy + p.$3 * p.$3) -
-      .58 * cos(m - 2 * elong) -
-      .46 * cos(2 * elong);
-  final ep = 23.4393 - 3.563e-7 * d;
-  return SkyObject(
-    'moon',
-    'Moon',
-    'Luna',
-    _vectorToEq(
-      cos(lon) * cos(lat),
-      sin(lon) * cos(lat),
-      sin(lat),
-      obliquity: ep,
+double _toEarthRadii(double au) => au * _kmPerAu / _earthEquatorialRadiusKm;
+double _distanceMagnitude(double distanceProduct) =>
+    5 * math.log(distanceProduct) / math.ln10;
+double _angle(_Vector a, _Vector b) =>
+    _deg(math.acos((a.dot(b) / (a.length * b.length)).clamp(-1, 1)));
+
+typedef _Vector = (double, double, double);
+
+extension on _Vector {
+  double get length => math.sqrt(dot(this));
+  double dot(_Vector other) => $1 * other.$1 + $2 * other.$2 + $3 * other.$3;
+  _Vector minus(_Vector other) => ($1 - other.$1, $2 - other.$2, $3 - other.$3);
+  _Vector scale(double factor) => ($1 * factor, $2 * factor, $3 * factor);
+}
+
+_Vector _equatorialCartesian(Equatorial position, double range) {
+  final a = _rad(position.ra), d = _rad(position.dec), xy = range * math.cos(d);
+  return (xy * math.cos(a), xy * math.sin(a), range * math.sin(d));
+}
+
+Equatorial _equatorialVector(_Vector vector) {
+  final (x, y, z) = vector;
+  return Equatorial(
+    wrapDegrees(_deg(math.atan2(y, x))),
+    _deg(math.atan2(z, math.sqrt(x * x + y * y))),
+  );
+}
+
+double _polynomial(double x, List<double> coefficients) {
+  var value = 0.0;
+  for (var i = coefficients.length - 1; i >= 0; i--) {
+    value = value * x + coefficients[i];
+  }
+  return value;
+}
+
+// Espenak and Meeus, https://eclipse.gsfc.nasa.gov/SEcat5/deltatpoly.html.
+// The chart treats its UTC-like timestamp as UT1; these polynomials estimate
+// the terrestrial-time offset. Modern IERS corrections are not fetched.
+double _deltaT(DateTime instant) {
+  final utc = instant.toUtc();
+  final epoch = DateTime.utc(utc.year);
+  final y =
+      utc.year +
+      utc.difference(epoch).inMicroseconds /
+          DateTime.utc(utc.year + 1).difference(epoch).inMicroseconds;
+  if (y < 1860) {
+    return _polynomial(y - 1800, const [
+      13.72,
+      -.332447,
+      .0068612,
+      .0041116,
+      -.00037436,
+      .0000121272,
+      -.0000001699,
+      .000000000875,
+    ]);
+  }
+  if (y < 1900) {
+    return _polynomial(y - 1860, const [
+      7.62,
+      .5737,
+      -.251754,
+      .01680668,
+      -.0004473624,
+      1 / 233174,
+    ]);
+  }
+  if (y < 1920) {
+    return _polynomial(y - 1900, const [
+      -2.79,
+      1.494119,
+      -.0598939,
+      .0061966,
+      -.000197,
+    ]);
+  }
+  if (y < 1941) {
+    return _polynomial(y - 1920, const [21.20, .84493, -.076100, .0020936]);
+  }
+  if (y < 1961) {
+    return _polynomial(y - 1950, const [29.07, .407, -1 / 233, 1 / 2547]);
+  }
+  if (y < 1986) {
+    return _polynomial(y - 1975, const [45.45, 1.067, -1 / 260, -1 / 718]);
+  }
+  if (y < 2005) {
+    return _polynomial(y - 2000, const [
+      63.86,
+      .3345,
+      -.060374,
+      .0017275,
+      .000651814,
+      .00002373599,
+    ]);
+  }
+  if (y < 2050) return _polynomial(y - 2000, const [62.92, .32217, .005589]);
+  final u = (y - 1820) / 100;
+  return -20 + 32 * u * u - .5628 * (2150 - y);
+}
+
+// Mallama & Hilton 2018. Observer-independent visual estimate: does not
+// account for extinction, eclipses, or rotational and seasonal terms of Mars.
+double? _planetMagnitude(
+  String id,
+  double phase,
+  _Vector planet,
+  _Vector fromEarth,
+  double ttDays,
+) {
+  final distanceTerm = _distanceMagnitude(planet.length * fromEarth.length);
+  final phase2 = phase * phase;
+  final centuries = ttDays / 36525;
+  final double? intrinsic = switch (id) {
+    'mercury' when phase >= 2.1 && phase <= 169.5 => _polynomial(phase, const [
+      -.613,
+      .063280,
+      -.0016336,
+      .000033644,
+      -.00000034265,
+      .0000000016893,
+      -.0000000000030334,
+    ]),
+    'venus' when phase <= 163.7 => _polynomial(phase, const [
+      -4.384,
+      -.001044,
+      .0003687,
+      -.000002814,
+      .000000008938,
+    ]),
+    'venus' when phase < 179 => _polynomial(phase, const [
+      236.05828,
+      -2.81914,
+      .00839034,
+    ]),
+    'mars' =>
+      phase <= 50
+          ? -1.601 + .02267 * phase - .0001302 * phase2
+          : -.367 - .02573 * phase + .0003445 * phase2,
+    'jupiter' => -9.395 - .00037 * phase + .000616 * phase2,
+    'saturn' when phase <= 6.5 => _saturnMagnitude(
+      phase,
+      planet,
+      fromEarth,
+      centuries,
     ),
-    -12,
-    isPlanetary: true,
-    distanceEarthRadii: radius,
+    'uranus' => -7.110 - .00084 * _uranusSubLatitude(planet, fromEarth),
+    'neptune' =>
+      ttDays > 0 ? -7.00 : -6.89 - .0054 * (ttDays / 365.25 + 20).clamp(0, 20),
+    _ => null,
+  };
+  return intrinsic == null ? null : intrinsic + distanceTerm;
+}
+
+double _ringLatitude(_Vector vector, _Vector pole) =>
+    _deg(math.asin((vector.dot(pole) / vector.length).clamp(-1, 1)));
+
+double _saturnMagnitude(
+  double phase,
+  _Vector planet,
+  _Vector fromEarth,
+  double t,
+) {
+  // IAU rotational pole, equatorial J2000 axes. Both vectors are reversed
+  // relative to the directions from Saturn, which does not change β.
+  final pole = _equatorialCartesian(
+    Equatorial(40.589 - .036 * t, 83.537 - .004 * t),
+    1,
+  );
+  final product = _ringLatitude(planet, pole) * _ringLatitude(fromEarth, pole);
+  final sinTilt = product > 0 ? math.sin(_rad(math.sqrt(product))) : 0.0;
+  return -8.914 -
+      1.825 * sinTilt +
+      .026 * phase -
+      .378 * sinTilt * math.exp(-2.25 * phase);
+}
+
+double _uranusSubLatitude(_Vector planet, _Vector fromEarth) {
+  final pole = _equatorialCartesian(const Equatorial(257.311, -15.175), 1);
+  return (_ringLatitude(planet, pole).abs() +
+          _ringLatitude(fromEarth, pole).abs()) /
+      2;
+}
+
+// IAU 2006 mean obliquity, arcseconds, for ecliptic-to-equatorial of date.
+(Equatorial, double) _lunarGeometry(double ttDays) {
+  final (lon, lat, distance) = lunarEcliptic(ttDays);
+  final obliquity = _rad(
+    _polynomial(ttDays / 36525, const [
+          84381.406,
+          -46.836769,
+          -.0001831,
+          .00200340,
+          -.000000576,
+          -.0000000434,
+        ]) /
+        3600,
+  );
+  final x = math.cos(lat) * math.cos(lon);
+  final y = math.cos(lat) * math.sin(lon);
+  final z = math.sin(lat);
+  return (
+    _equatorialVector((
+      x,
+      y * math.cos(obliquity) - z * math.sin(obliquity),
+      y * math.sin(obliquity) + z * math.cos(obliquity),
+    )),
+    distance,
   );
 }

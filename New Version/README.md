@@ -68,7 +68,7 @@ System search or the observer controls.
 The map updates once a second
 using the device clock. The star and Solar System
 calculations do not require your location to be shared with an external app.
-The bundled catalogs include 8,920 stars and 12,099 deep-sky objects.
+The bundled catalogs include 15,598 stars and 12,159 deep-sky objects.
 Sky labels plotted stars, bright deep-sky objects, and Solar System bodies
 by default. In crowded fields it prioritizes readable labels; zoom in or
 search for any catalog entry. Stars are dots, galaxies are ovals, and nebular
@@ -91,15 +91,24 @@ marker or its name to select it, or use Search even when a name cannot
 fit on the chart. If several markers nearly touch, the selected object’s
 **Nearby objects** button lets you switch to another marker without
 changing zoom or pan.
-Tap Show on map in any selected object's details to center and zoom to its
-position, even below the horizon. The chart does not track the object as time
-advances. Horizon status and the 24-hour planner still indicate actual
-geometric observing windows.
-Pause the chart or scrub in 15-minute steps up to 24 hours either side of
-the paused time; Live now
-returns to the real clock. The sky background shows the current twilight
-phase. Select an object and open the 24-hour planner for its approximate
-rise, set and highest altitude. It also lists when that object is above
+Tap **Show on map** to center and zoom once, or **Track object** in its
+details to lock it at the center through live time and simulations, even
+below the horizon. Zoom still works while tracking; unlock to pan again.
+Starting phone compass mode releases a track lock.
+Tap the clock icon in full-screen Sky (or the UTC clock in compact Sky)
+to open **Time simulation**. Choose a date and time
+from 1800 through 2050, rewind or fast-forward at 60×, 600× or 3,600×,
+pause, or choose **Live now** to return to the actual time. The existing
+compact scrubber still steps in 15-minute increments within ±24 hours.
+Sky map times are UTC. The constellation layer menu beside the grid
+toggles the 88 traditional line figures and names and optional schematic
+artwork for six constellations in wide views. These lines are not IAU
+boundaries.
+Object details include type, map coordinates and approximate rise/set
+crossings for the next 24 hours, plus distance, magnitude or apparent
+angular size when the catalog or ephemeris has that information.
+The separate 24-hour planner also shows the peak altitude.
+The planner lists when that object is above
 the geometric horizon during
 [astronomical darkness](https://aa.usno.navy.mil/faq/RST_defs).
 This does not account for moonlight or light pollution. Times are UTC even
@@ -119,8 +128,10 @@ terrain, or light pollution forecast is implied.
 This is an observing aid, not a telescope pointing solution or an exhaustive
 catalog. The coordinates are approximate; atmospheric refraction, terrain,
 weather, and light pollution are not modeled. Solar System positions use
-[JPL's approximate planetary elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
-and an approximate lunar model, not a live data feed.
+[Astronomy Engine’s VSOP87B series](https://github.com/cosinekitty/astronomy)
+and its Improved Lunar Ephemeris implementation. Solar System coordinates were checked
+against sampled [NASA/JPL Horizons](https://ssd.jpl.nasa.gov/horizons/)
+predictions; the app calculates the chart offline.
 
 ## Stacking
 

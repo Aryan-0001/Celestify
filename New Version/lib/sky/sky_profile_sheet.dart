@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'observing_window.dart';
 import 'sky_constellations.dart';
 import 'sky_math.dart';
 import 'sky_profile_catalog.dart';
@@ -46,6 +47,33 @@ String _catalogDescription(String type) => switch (type) {
     'A star cataloged in the HYG Stellar Database. Apparent magnitude describes brightness as seen from Earth: smaller numbers mean brighter objects.',
 };
 
+List<String> _physicalDetails(SkyObject object) {
+  final au = object.distanceAu;
+  final pc = object.distancePc;
+  final magnitude = object.apparentMagnitude;
+  final diameter = object.angularDiameterArcsec;
+  final major = object.majorArcmin;
+  final minor = object.minorArcmin;
+  String number(double x) => x.toStringAsPrecision(3);
+  return [
+    if (au != null)
+      object.id == 'moon'
+          ? 'Distance (geocentric): ≈ ${(au * 149597870.7).round()} km'
+          : 'Distance (geocentric): ≈ ${number(au)} AU',
+    if (pc != null) 'Catalog distance: ≈ ${number(pc * 3.26156)} light-years',
+    if (magnitude != null)
+      'Apparent magnitude: ${object.isPlanetary ? '≈ ' : ''}${magnitude.toStringAsFixed(2)}',
+    if (diameter != null)
+      'Apparent diameter: ≈ ${diameter < 60 ? "${number(diameter)}″" : "${number(diameter / 60)}′"}',
+    if (major != null && minor != null)
+      'Catalog angular size: ${number(major)}′ × ${number(minor)}′'
+    else if (major != null)
+      'Catalog major axis: ${number(major)}′'
+    else if (minor != null)
+      'Catalog minor axis: ${number(minor)}′',
+  ];
+}
+
 class SkyProfileSheet extends StatelessWidget {
   const SkyProfileSheet({
     super.key,
@@ -54,13 +82,18 @@ class SkyProfileSheet extends StatelessWidget {
     required this.paused,
     this.photoAsset,
     this.onCloseUp,
+    this.onTrack,
+    this.isTracking = false,
+    this.horizonWindow,
   });
 
   final SkyObject object;
   final SkyFrame frame;
   final bool paused;
   final String? photoAsset;
-  final VoidCallback? onCloseUp;
+  final VoidCallback? onCloseUp, onTrack;
+  final bool isTracking;
+  final ObservingWindow? horizonWindow;
 
   @override
   Widget build(BuildContext context) {
@@ -77,6 +110,7 @@ class SkyProfileSheet extends StatelessWidget {
         .toIso8601String()
         .substring(0, 19)
         .replaceFirst('T', ' ');
+    final details = _physicalDetails(object);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return SafeArea(
@@ -120,6 +154,33 @@ class SkyProfileSheet extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
                 children: [
+                  if (onTrack != null || onCloseUp != null) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        if (onTrack case final track?)
+                          FilledButton.tonalIcon(
+                            onPressed: track,
+                            icon: Icon(
+                              isTracking ? Icons.lock_open : Icons.lock_outline,
+                            ),
+                            label: Text(
+                              isTracking
+                                  ? 'Stop tracking object'
+                                  : 'Track object',
+                            ),
+                          ),
+                        if (onCloseUp case final zoom?)
+                          FilledButton.tonalIcon(
+                            onPressed: zoom,
+                            icon: const Icon(Icons.center_focus_strong),
+                            label: const Text('Close-up on map'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   if (photoAsset case final asset?) ...[
                     SkyCreditedPhoto(
                       asset: asset,
@@ -163,54 +224,61 @@ class SkyProfileSheet extends StatelessWidget {
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
-                  if (object.alias.isNotEmpty ||
-                      (!object.isPlanetary && object.magnitude.isFinite)) ...[
-                    const SizedBox(height: 14),
+                  if (details.isNotEmpty || object.alias.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    Text('Object data', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 6),
                     if (object.alias.isNotEmpty)
                       Text('Also listed as ${object.alias}'),
-                    if (!object.isPlanetary && object.magnitude.isFinite)
-                      Text(
-                        'Apparent magnitude ${object.magnitude.toStringAsFixed(2)}',
-                      ),
+                    for (final detail in details) Text(detail),
                   ],
-                  if (onCloseUp != null || fact != null) ...[
+                  if (local != null) ...[
+                    const SizedBox(height: 18),
+                    Text('Rise and set', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Next 24 hours from map time · geometric horizon',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if (horizonWindow case final window?)
+                      if (window.crossings.isEmpty)
+                        Text(
+                          window.peak.altitude > 0
+                              ? 'No rise or set in this window.'
+                              : 'Stays below the horizon in this window.',
+                        )
+                      else
+                        for (final crossing in window.crossings)
+                          Text(
+                            '${crossing.kind == CrossingKind.rise ? 'Rises' : 'Sets'}: '
+                            '${crossing.time.toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC',
+                          )
+                    else
+                      const Text('Not available for this time window.'),
+                  ],
+                  if (fact != null) ...[
                     const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        if (onCloseUp case final zoom?)
-                          FilledButton.tonalIcon(
-                            onPressed: zoom,
-                            icon: const Icon(Icons.center_focus_strong),
-                            label: const Text('Close-up on map'),
-                          ),
-                        if (fact != null)
-                          TextButton.icon(
-                            onPressed: () async {
-                              try {
-                                if (await launchUrl(
-                                  Uri.parse(fact.source),
-                                  mode: LaunchMode.externalApplication,
-                                ))
-                                  return;
-                              } catch (_) {
-                                // Keep the profile usable when offline.
-                              }
-                              if (context.mounted) {
-                                ScaffoldMessenger.maybeOf(
-                                  context,
-                                )?.showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Could not open the source.'),
-                                  ),
-                                );
-                              }
-                            },
-                            icon: const Icon(Icons.open_in_new),
-                            label: const Text('Read source'),
-                          ),
-                      ],
+                    TextButton.icon(
+                      onPressed: () async {
+                        try {
+                          if (await launchUrl(
+                            Uri.parse(fact.source),
+                            mode: LaunchMode.externalApplication,
+                          ))
+                            return;
+                        } catch (_) {
+                          // Keep the profile usable when offline.
+                        }
+                        if (context.mounted) {
+                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not open the source.'),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('Read source'),
                     ),
                   ],
                 ],

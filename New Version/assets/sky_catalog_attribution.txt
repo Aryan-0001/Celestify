@@ -1,23 +1,26 @@
 Sky star data: HYG Stellar Database v4.1, David Nash / Astronomy Nexus.
-Upstream archive: https://github.com/astronexus/HYG-Database/tree/main/hyg
+Archive: https://github.com/astronexus/HYG-Database at c7f7f883fe678cc7680169a50ccd7dcc49b060ce
 Maintained upstream: https://codeberg.org/astronexus/hyg
 Original data and this adapted data asset are licensed CC BY-SA 4.0:
 https://creativecommons.org/licenses/by-sa/4.0/
-Changes: retained stars of apparent magnitude <= 6.5, excluded the Sun,
-selected ID/display name/HIP/J2000 RA and Dec/magnitude, converted right
-ascension from hours to degrees, and serialized to JSON by magnitude.
+Changes: retained stars of apparent magnitude <= 7.0, excluded the Sun,
+selected ID/display name/HIP/J2000 RA and Dec/magnitude and estimated distance
+in parsecs, converted right ascension from hours to degrees, and serialized
+to JSON by magnitude. HYG's distances >=100,000 pc are missing or dubious
+parallax markers and are omitted. Remaining distances are catalog estimates.
 
 Deep sky: OpenNGC by Mattia Verga and contributors.
 Source: https://github.com/mattiaverga/OpenNGC at be3cd6c5498806a2fbb2f7e0452ef802dbb02be0
 Data citation: https://doi.org/10.21938/y.1ejWUD_MQ6b_eDFoVbbw
 Original data and this adapted data asset are licensed CC BY-SA 4.0:
 https://creativecommons.org/licenses/by-sa/4.0/
-Changes: selected nonduplicate galactic and extragalactic NGC/IC entries with
-coordinates and Messier objects from the addendum; mapped catalog type codes
-to display labels, converted RA/Dec to decimal degrees, removed leading zeros
-from identifiers, and kept known V magnitudes, aliases, and common names.
-OpenNGC aggregates NED, HyperLEDA, SIMBAD, HEASARC and Harold Corwin's
-NGC/IC Positions and Notes. See upstream README for the catalog credits.
+Changes: selected nonduplicate galactic and extragalactic NGC/IC and addendum
+objects with J2000 coordinates; mapped catalog types to display labels,
+converted coordinates to decimal degrees, removed leading zeros from NGC/IC/M
+identifiers, and kept known V magnitudes, aliases, primary common names, and
+major/minor angular diameters in arcminutes. Unknown sizes and magnitudes are
+left blank, not estimated. OpenNGC aggregates NED, HyperLEDA, SIMBAD, HEASARC
+and Harold Corwin's NGC/IC Positions and Notes; see upstream for credits.
 
 Constellation boundaries: Eugène Delporte (1930), tabulated by Nancy G.
 Roman (1987), https://cdsarc.cds.unistra.fr/viz-bin/cat/VI/42
@@ -50,3 +53,31 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Solar System ephemerides: Astronomy Engine v2.1.19, Don Cross.
+https://github.com/cosinekitty/astronomy/tree/v2.1.19
+Adapted VSOP87B planetary series and Improved Lunar Ephemeris to Dart.
+Checked against sampled NASA/JPL Horizons observer tables:
+https://ssd.jpl.nasa.gov/horizons/
+
+MIT License
+
+Copyright (c) 2019-2023 Don Cross <cosinekitty@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -3,7 +3,7 @@
 // Usage: node qa/web_smoke.mjs [http://127.0.0.1:8080] [widthxheight]
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -102,7 +102,7 @@ async function searchRow(name, horizon) {
     label.split('\n')[0] === name &&
     horizon.test(label) &&
     y > 56 && y < height
-  ).sort((a, b) => a.y - b.y)[0], `${name} search row with current horizon status`);
+  ).sort((a, b) => a.h - b.h || a.y - b.y)[0], `${name} search row with current horizon status`);
 }
 
 async function reachMapControl(label) {
@@ -129,13 +129,23 @@ async function enableAccessibility() {
 const homeSky = /^Sky\s+Open the live sky map\.?$/;
 const homeStacking = /^Stacking\s+Align frames by their stars and save a stacked PNG\.?$/;
 async function tapHomeTool(pattern) {
+  async function visibleTool() {
+    return (await evaluate(labels)).filter(({label, y}) =>
+      pattern.test(label) && y > 57 && y < height - 16,
+    ).sort((a, b) => a.h - b.h)[0];
+  }
   const tool = await until(async () => {
-    const match = (await evaluate(labels)).find(({label,y}) =>
-      pattern.test(label) && y > 57 && y < height - 16);
-    if (match) return match;
+    const before = await visibleTool();
+    if (before) {
+      // Wheel/scroll momentum can move a tool over another tappable row.
+      await sleep(300);
+      const after = await visibleTool();
+      return after && Math.abs(before.y - after.y) < 1 ? after : undefined;
+    }
     await send('Input.dispatchMouseEvent', {
-      type: 'mouseWheel', x: width / 2, y: height - 30, deltaX: 0, deltaY: 220,
+      type: 'mouseWheel', x: width / 2, y: height - 30, deltaX: 0, deltaY: 200,
     });
+    await sleep(220);
   }, `reachable home tool ${pattern}`);
   await click(tool);
 }
@@ -246,7 +256,7 @@ async function verifyCatalogRecovery() {
       .some(e => e.name.endsWith('/assets/assets/sky_deep_sky.json'))`),
       'late original response finished');
     await tap(retryLabel);
-    await locate(/8920 stars, 12099 deep-sky objects/);
+    await locate(/15598 stars, 12159 deep-sky objects/);
     await openSearch('Polaris');
     await searchRow('Polaris', /Above geometric horizon · Live map · HIP 11767/);
     await tap(/^Back$/);
@@ -364,6 +374,49 @@ async function main() {
   await viewport(width, height);
   await enableAccessibility();
   await locate(/Tonight’s top targets/);
+  if (process.env.CELESTIFY_SIMULATION === '1') {
+    await tapHomeTool(homeSky);
+    await locate(/^Search sky objects$/);
+    const expand = (await evaluate(labels)).find(({label}) => label === 'Expand sky map');
+    if (expand) await click(expand);
+    await tap(/^Constellation layers$/);
+    await tap(/^Constellation lines and names$/);
+    await tap(/^Constellation layers$/);
+    await tap(/^Constellation artwork$/);
+    await openSearch('Moon');
+    await sleep(250);
+    const moon = await searchRow('Moon', /(?:Above|Below) geometric horizon/);
+    await click(moon);
+    await tap(/^Track selected object$/);
+    await locate(/^Stop tracking object$/);
+    await tap(/^Time simulation$/);
+    await tap(/^Fast-forward sky time$/);
+    const start = (await locate(/Sky time .* UTC/)).label;
+    await until(async () => (await evaluate(labels))
+      .find(({label}) => /Sky time .* UTC/.test(label) && label !== start), 'simulation clock advances');
+    await tap(/^Pause sky simulation$/);
+    const pause = (await locate(/Sky time .* UTC/)).label;
+    await sleep(850);
+    assert.equal((await locate(/Sky time .* UTC/)).label, pause);
+    await tap(/^Rewind sky time$/);
+    await sleep(700);
+    assert.notEqual((await locate(/Sky time .* UTC/)).label, pause);
+    await tap(/^Pause sky simulation$/);
+    if (process.env.CELESTIFY_SIMULATION_SCREENSHOT) {
+      const {data} = await send('Page.captureScreenshot', {format: 'png'});
+      await writeFile(process.env.CELESTIFY_SIMULATION_SCREENSHOT, Buffer.from(data, 'base64'));
+    }
+    await tap(/^Live now$/);
+    await tap(/^Stop tracking object$/);
+    await locate(/^Track selected object$/);
+    await tap(/^Object details$/);
+    await locate(/^Moon$/);
+    await locate(/^Track object$/);
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(external, []);
+    console.log(`${width}×${height} browser smoke passed: constellation layers, Moon search and lock, play/pause/rewind/live, Moon details.`);
+    return;
+  }
   if (process.env.CELESTIFY_HOME_ABOUT === '1') {
     await locate(/Default location/);
     const target = await locate(/^[^\n]+\n[^\n]+° high$/);
@@ -419,7 +472,7 @@ async function main() {
   await locate(/^Show Sky controls$/);
   await viewport(width, height);
   await tap(/^Show Sky controls$/);
-  await locate(/8920 stars, 12099 deep-sky objects/);
+  await locate(/15598 stars, 12159 deep-sky objects/);
   if (process.env.CELESTIFY_STALL_CATALOG === '1') {
     await verifyCatalogRecovery();
     assert.deepEqual(exceptions, []);

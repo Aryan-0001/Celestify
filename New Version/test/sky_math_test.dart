@@ -67,13 +67,13 @@ void main() {
     final stars = rows
         .map((r) => SkyObject.fromHyg(r as List<dynamic>))
         .toList();
-    expect(stars, hasLength(8920));
-    expect({for (final star in stars) star.id}, hasLength(8920));
+    expect(stars, hasLength(15598));
+    expect({for (final star in stars) star.id}, hasLength(15598));
     expect(
       stars.every(
         (star) =>
             !star.isPlanetary &&
-            star.magnitude <= 6.5 &&
+            star.magnitude <= 7.0 &&
             star.position.ra >= 0 &&
             star.position.ra < 360 &&
             star.position.dec.abs() <= 90,
@@ -92,8 +92,8 @@ void main() {
     final objects = rows
         .map((r) => SkyObject.fromOpenNgc(r as List<dynamic>))
         .toList();
-    expect(objects, hasLength(12099));
-    expect({for (final object in objects) object.id}, hasLength(12099));
+    expect(objects, hasLength(12159));
+    expect({for (final object in objects) object.id}, hasLength(12159));
     final m31 = objects.singleWhere((object) => object.id == 'ngc-NGC224');
     expect(m31.alias, contains('M31'));
     expect(m31.deepSkyType, 'Galaxy');

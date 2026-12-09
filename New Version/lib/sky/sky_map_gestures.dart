@@ -11,6 +11,7 @@ class SkyMapGestures extends StatefulWidget {
     required this.camera,
     required this.size,
     required this.manual,
+    this.centeredZoom = false,
     required this.onTap,
     required this.child,
   });
@@ -18,6 +19,7 @@ class SkyMapGestures extends StatefulWidget {
   final ValueNotifier<SkyCamera> camera;
   final Size size;
   final bool manual;
+  final bool centeredZoom;
   final ValueChanged<Offset> onTap;
   final Widget child;
 
@@ -33,7 +35,9 @@ class _SkyMapGesturesState extends State<SkyMapGestures> {
   @override
   void didUpdateWidget(SkyMapGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.manual != oldWidget.manual || widget.size != oldWidget.size) {
+    if (widget.manual != oldWidget.manual ||
+        widget.centeredZoom != oldWidget.centeredZoom ||
+        widget.size != oldWidget.size) {
       _pointers.clear();
       _start = null;
     }
@@ -61,6 +65,7 @@ class _SkyMapGesturesState extends State<SkyMapGestures> {
     if (!widget.manual) return;
     final camera = widget.camera.value;
     if (before.length == 1) {
+      if (widget.centeredZoom) return;
       widget.camera.value = camera.pan(
         from,
         now,
@@ -73,6 +78,10 @@ class _SkyMapGesturesState extends State<SkyMapGestures> {
     final oldDistance = (before[0] - before[1]).distance;
     final newDistance = (after[0] - after[1]).distance;
     final ratio = oldDistance > 1 ? newDistance / oldDistance : 1.0;
+    if (widget.centeredZoom) {
+      widget.camera.value = camera.withZoom(camera.zoom * ratio);
+      return;
+    }
     widget.camera.value = camera.pan(
       (before[0] + before[1]) / 2,
       (after[0] + after[1]) / 2,
@@ -111,18 +120,21 @@ class _SkyMapGesturesState extends State<SkyMapGestures> {
           final camera = widget.camera.value;
           final target =
               camera.zoom * (event.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15);
-          widget.camera.value = camera.pan(
-            event.localPosition,
-            event.localPosition,
-            widget.size,
-            targetZoom: target,
-          );
+          widget.camera.value = widget.centeredZoom
+              ? camera.withZoom(target)
+              : camera.pan(
+                  event.localPosition,
+                  event.localPosition,
+                  widget.size,
+                  targetZoom: target,
+                );
         });
       },
       child: Semantics(
         // Keep tap/keyboard handling available outside the drawing surface.
-        label:
-            'Full sky map. Drag in any direction, including below the horizon.',
+        label: widget.centeredZoom
+            ? 'Full sky map. Object tracking keeps the target centered.'
+            : 'Full sky map. Drag in any direction, including below the horizon.',
         child: widget.child,
       ),
     ),

@@ -14,6 +14,7 @@ import 'observer_location.dart';
 import 'observing_window.dart';
 import 'sky_camera.dart';
 import 'sky_coordinate_grid.dart';
+import 'sky_constellation_layer.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
 import 'sky_photo_overlay.dart';
@@ -22,6 +23,7 @@ import 'sky_profile_sheet.dart';
 import 'sky_map_gestures.dart';
 import 'sky_search_index.dart';
 import 'sky_symbols.dart';
+import 'sky_time.dart';
 import 'tonight.dart';
 import 'tonight_dialog.dart';
 
@@ -30,6 +32,9 @@ const _targetMapZoom = 2.25;
 const _skyOverlayColor = Color(0xec0d0d11);
 
 const _catalogLoadTimeout = Duration(seconds: 10);
+
+enum _ProfileAction { closeUp, track }
+
 const _catalogAssets = ['assets/sky_stars.json', 'assets/sky_deep_sky.json'];
 
 class SkyScreen extends StatefulWidget {
@@ -73,6 +78,19 @@ class _SkyScreenState extends State<SkyScreen>
   final _labelText = _SkyLabelTextCache();
   final _coordinateGrid = SkyCoordinateGrid();
   bool _showCoordinateGrid = true;
+  final _constellationLayer = SkyConstellationLayer();
+  bool _showConstellations = false;
+  bool _showConstellationArtwork = false;
+  SkyObject? _tracking;
+  bool _showTimeControls = false;
+  bool _timePickerOpen = false;
+  int _timeRate = 0;
+  int _speed = 60;
+  String get _timeMode => _previewBase == null
+      ? 'Live'
+      : _timeRate == 0
+      ? 'Preview (paused)'
+      : 'Preview (${_timeRate < 0 ? '−' : '+'}${_timeRate.abs()}×)';
   late final Ticker _aimTicker = createTicker(_animateAim);
   Duration _lastAimFrame = Duration.zero;
   SkyDirection? _aimTarget;
@@ -83,6 +101,7 @@ class _SkyScreenState extends State<SkyScreen>
   DateTime _readClock() => (widget.clock?.call() ?? DateTime.now()).toUtc();
   DateTime get _mapTime => (_previewBase ?? _now).add(_offset);
   List<SkyObject> _stars = const [];
+  List<SkyObject> _plottedStars = const [];
   int _deepSkyCount = 0;
   List<SkyObject> _brightDeepSky = const [];
   bool _showDeepSky = true;
@@ -104,13 +123,16 @@ class _SkyScreenState extends State<SkyScreen>
   // Use the route captured while active rather than a new inherited lookup.
   bool get _skyRouteIsCurrent => mounted && (_skyRoute?.isCurrent ?? true);
 
-
   Future<void> _loadPhotoIndex() async {
     try {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-      final photos = manifest.listAssets().where(
-        (path) => path.startsWith('assets/sky_photos/') && path.endsWith('.jpg'),
-      ).toSet();
+      final photos = manifest
+          .listAssets()
+          .where(
+            (path) =>
+                path.startsWith('assets/sky_photos/') && path.endsWith('.jpg'),
+          )
+          .toSet();
       if (mounted && photos.isNotEmpty) setState(() => _photoAssets = photos);
     } catch (_) {
       // Optional photos must not block the offline catalog.
@@ -121,10 +143,22 @@ class _SkyScreenState extends State<SkyScreen>
     if (!_skyRouteIsCurrent || _profileOpen || _activeSearch != null) return;
     _profileOpen = true;
     final frame = SkyFrame(_mapTime, _lat, _lon);
-    final position = skyRegionKind(object.id) == null ? frame.position(object) : null;
+    final position = skyRegionKind(object.id) == null
+        ? frame.position(object)
+        : null;
+    final window = position == null
+        ? null
+        : observingWindow(
+            object,
+            frame.instant,
+            _lat,
+            _lon,
+            includeDarkness: false,
+          );
+    final wasTracking = _tracking?.id == object.id;
     try {
       Future<Object?>? sheetRemoved;
-      final closeUp = await showModalBottomSheet<bool>(
+      final action = await showModalBottomSheet<_ProfileAction>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -136,27 +170,45 @@ class _SkyScreenState extends State<SkyScreen>
           return SkyProfileSheet(
             object: object,
             frame: frame,
-            paused: _previewBase != null,
+            paused: _previewBase != null && _timeRate == 0,
+            horizonWindow: window,
+            isTracking: wasTracking,
+            onTrack: position == null
+                ? null
+                : () {
+                    if (sheet?.isCurrent == true) {
+                      Navigator.pop(context, _ProfileAction.track);
+                    }
+                  },
             photoAsset: skyPhotoAsset(object.id, _photoAssets),
-            onCloseUp: position == null ? null : () {
-              if (sheet?.isCurrent == true) {
-                Navigator.pop(context, true);
-              }
-            },
+            onCloseUp: position == null
+                ? null
+                : () {
+                    if (sheet?.isCurrent == true) {
+                      Navigator.pop(context, _ProfileAction.closeUp);
+                    }
+                  },
           );
         },
       );
       // A pop result arrives while the sheet is still in the overlay. Do not
       // replace the chart tree (and its inherited dependencies) mid-dismissal.
       await sheetRemoved;
-      if (closeUp == true && _skyRouteIsCurrent && position != null) {
+      if (action == _ProfileAction.track &&
+          _skyRouteIsCurrent &&
+          position != null) {
+        _toggleTracking(object);
+      }
+      if (action == _ProfileAction.closeUp &&
+          _skyRouteIsCurrent &&
+          position != null) {
         final current = SkyFrame(_mapTime, _lat, _lon);
         final target = object.isPlanetary
             ? current.solarSystem().where((o) => o.id == object.id).firstOrNull
             : object;
         if (target == null) return;
         setState(() {
-          _selection = target.id;
+          _select(target.id);
           if (!_expandedMap) {
             _expandedMap = true;
             _backToControls = true;
@@ -171,9 +223,32 @@ class _SkyScreenState extends State<SkyScreen>
 
   void _tapObject(SkyObject object) {
     if (!_skyRouteIsCurrent || _profileOpen || _activeSearch != null) return;
-    setState(() => _selection = object.id);
+    setState(() => _select(object.id));
     unawaited(_openProfile(object));
   }
+
+  void _select(String? id) {
+    if (_tracking?.id != id) _tracking = null;
+    _selection = id;
+  }
+
+  void _toggleTracking(SkyObject object) {
+    if (_tracking?.id == object.id) {
+      setState(() {
+        _tracking = null;
+        _closeUpId = null;
+        _closeUpDirection = null;
+      });
+      return;
+    }
+    if (_aiming) _stopAim();
+    setState(() {
+      _selection = object.id;
+      _tracking = object;
+    });
+    _refreshSearchSky();
+  }
+
   String? _loadError;
   bool _loading = true;
   Timer? _clock;
@@ -254,6 +329,9 @@ class _SkyScreenState extends State<SkyScreen>
       return;
     }
     setState(() {
+      _tracking = null;
+      _closeUpId = null;
+      _closeUpDirection = null;
       _manualView = _view.value;
       _aimNotice = 'Waiting for the phone compass…';
     });
@@ -287,6 +365,14 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   double _magnitude = 5;
+
+  void _filterPlottedStars() {
+    _plottedStars = [
+      for (final star in _stars)
+        if (star.magnitude <= _magnitude) star,
+    ];
+  }
+
   int _catalogRequest = 0;
   int _searchRequest = 0;
   _ObjectSearch? _activeSearch;
@@ -327,10 +413,27 @@ class _SkyScreenState extends State<SkyScreen>
 
   void _startClock() {
     _clock?.cancel();
-    if (_previewBase != null) return;
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      _tick();
-    });
+    if (_previewBase == null) {
+      _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    } else if (_timeRate != 0) {
+      const step = Duration(milliseconds: 250);
+      var previous = 0;
+      _clock = Timer.periodic(step, (timer) {
+        final delta = timer.tick - previous;
+        previous = timer.tick;
+        final raw = _mapTime.add(step * (_timeRate * delta));
+        final bounded = boundedSkyTime(raw);
+        setState(() {
+          _previewBase = bounded;
+          _offset = Duration.zero;
+          if (bounded != raw) {
+            _timeRate = 0;
+            timer.cancel();
+          }
+        });
+        _refreshSearchSky();
+      });
+    }
   }
 
   void _tick() {
@@ -362,14 +465,17 @@ class _SkyScreenState extends State<SkyScreen>
       _closeUpId = null;
       _closeUpDirection = null;
     }
-    if (search == null && !keepCloseUp) return;
+    if (search == null && !keepCloseUp && _tracking == null) return;
     final sky = _searchSky();
     if (search != null) search.sky.value = sky;
-    if (keepCloseUp) {
-      final target = _selectedAt(() => sky.frame.solarSystem());
+    if (keepCloseUp || _tracking != null) {
+      final locked = _tracking;
+      final target = locked != null && !locked.isPlanetary
+          ? locked
+          : _selectedAt(() => sky.frame.solarSystem());
       if (target != null) {
         final next = camera.lookLevel(sky.frame.direction(target));
-        _closeUpDirection = next.forward;
+        if (keepCloseUp) _closeUpDirection = next.forward;
         _view.value = next;
       }
     }
@@ -390,15 +496,56 @@ class _SkyScreenState extends State<SkyScreen>
   void _setPreview(Duration offset) {
     setState(() {
       _previewBase ??= _readClock();
-      _offset = offset;
+      _offset = boundedSkyTime(
+        _previewBase!.add(offset),
+      ).difference(_previewBase!);
+      _timeRate = 0;
     });
     _clock?.cancel();
+    _refreshSearchSky();
+  }
+
+  void _playPreview(int direction) {
+    setState(() {
+      _previewBase = boundedSkyTime(_mapTime);
+      _offset = Duration.zero;
+      _timeRate = direction * _speed;
+    });
+    _startClock();
+    _refreshSearchSky();
+  }
+
+  void _pausePreview() {
+    if (_timeRate == 0) {
+      _setPreview(Duration.zero);
+    } else {
+      _playPreview(0);
+    }
+  }
+
+  Future<void> _chooseSkyTime() async {
+    if (_timePickerOpen) return;
+    _timePickerOpen = true;
+    DateTime? time;
+    try {
+      time = await pickSkyTime(context, _mapTime);
+    } finally {
+      _timePickerOpen = false;
+    }
+    if (!mounted || time == null) return;
+    setState(() {
+      _previewBase = time;
+      _offset = Duration.zero;
+      _timeRate = 0;
+    });
+    _startClock();
     _refreshSearchSky();
   }
 
   void _resumeLive() {
     setState(() {
       _previewBase = null;
+      _timeRate = 0;
       _offset = Duration.zero;
       _now = _readClock();
     });
@@ -435,9 +582,10 @@ class _SkyScreenState extends State<SkyScreen>
   Future<void> _applyTonightTarget(TonightTarget selected) async {
     if (_aiming) _stopAim();
     setState(() {
-      _selection = selected.object.id;
+      _select(selected.object.id);
       _targetFallback = selected.object;
       _previewBase = selected.best;
+      _timeRate = 0;
       _offset = Duration.zero;
     });
     _clock?.cancel();
@@ -533,6 +681,7 @@ class _SkyScreenState extends State<SkyScreen>
     _view.dispose();
     _labelText.dispose();
     _coordinateGrid.dispose();
+    _constellationLayer.dispose();
     _pageScroll.dispose();
     super.dispose();
   }
@@ -555,6 +704,7 @@ class _SkyScreenState extends State<SkyScreen>
       final search = SkySearchIndex([...decoded, ...deep, ...skyProfileExtras]);
       setState(() {
         _stars = decoded;
+        _filterPlottedStars();
         _deepSkyCount = deep.length;
         _brightDeepSky = deep.where((object) => object.magnitude <= 9).toList()
           ..sort((a, b) {
@@ -661,7 +811,7 @@ class _SkyScreenState extends State<SkyScreen>
         unawaited(_openProfile(selected));
         return;
       }
-      setState(() => _selection = selected.id);
+      setState(() => _select(selected.id));
       if (_aiming) _stopAim();
       final frame = _searchSky().frame;
       final target = selected.isPlanetary
@@ -738,7 +888,7 @@ class _SkyScreenState extends State<SkyScreen>
     );
     if (!mounted || chosen == null) return;
     // Keep the current pan and zoom when switching between near markers.
-    setState(() => _selection = chosen.id);
+    setState(() => _select(chosen.id));
   }
 
   SkyObject? _selectedAt(List<SkyObject> Function() bodies) {
@@ -766,7 +916,7 @@ class _SkyScreenState extends State<SkyScreen>
     };
     final plotObjects = <SkyObject>{
       ...bodies,
-      ..._stars,
+      ..._plottedStars,
       if (_showDeepSky) ..._brightDeepSky,
       if (_showDeepSky)
         for (final id in photoAssetsById.keys)
@@ -839,7 +989,8 @@ class _SkyScreenState extends State<SkyScreen>
           continue;
         }
         final mix = skyPhotoMix(
-          camera.zoom, math.sqrt(distance) / size.shortestSide,
+          camera.zoom,
+          math.sqrt(distance) / size.shortestSide,
         );
         if (mix <= 0) continue;
         best = (object: object, anchor: anchor, mix: mix, asset: asset);
@@ -867,7 +1018,8 @@ class _SkyScreenState extends State<SkyScreen>
           final target = closeUpTarget(camera, size);
           return AnimatedSwitcher(
             duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero : const Duration(milliseconds: 180),
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
             child: target == null
                 ? const SizedBox.expand()
                 : SkyPhotoOverlay(
@@ -885,127 +1037,249 @@ class _SkyScreenState extends State<SkyScreen>
       );
     }
 
-    Widget skyMap(Size canvasSize, {bool expanded = false}) =>
-        SizedBox.fromSize(
-          key: expanded ? null : _compactChartKey,
-          size: canvasSize,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(expanded ? 0 : 14),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                SkyMapGestures(
-                  camera: _view,
-                  size: canvasSize,
-                  manual: !_aiming,
-                  onTap: (localPosition) {
-                    final labelId = _labelLayout.hit(localPosition);
-                    if (labelId != null) {
-                      final label = directions.where((entry) => entry.$1.id == labelId).firstOrNull;
-                      if (label != null) {
-                        _tapObject(label.$1);
-                        return;
-                      }
-                    }
-                    SkyObject? nearest;
-                    var best = 17.0 * 17.0;
-                    final camera = _view.value;
-                    for (final (object, direction) in directions) {
-                      final pixel = camera.project(direction, canvasSize);
-                      if (pixel == null) continue;
-                      final delta = (pixel - localPosition).distanceSquared;
-                      if (delta < best) {
-                        best = delta;
-                        nearest = object;
-                      }
-                    }
-                    final picked = nearest;
-                    if (picked != null) _tapObject(picked);
-                  },
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      key: const ValueKey('sky-map-canvas'),
-                      painter: _SkyChart(
-                        points: directions,
-                        camera: _view,
-                        labelLayout: _labelLayout,
-                        labelText: _labelText,
-                        altitudeTextSize: MediaQuery.textScalerOf(
-                          context,
-                        ).scale(11),
-                        showCrosshair: _aiming && _aimReading != null,
-                        selectedId: _selection,
-                        grid: _showCoordinateGrid ? _coordinateGrid : null,
-                        expanded: expanded,
-                        photoTransition: photoCandidates.isEmpty ? null : (view, size) {
-                          final target = closeUpTarget(view, size);
-                          return target == null ? null : (target.object.id, target.mix);
-                        },
-                      ),
-                      child: const SizedBox.expand(),
-                    ),
+    Widget skyMap(
+      Size canvasSize, {
+      bool expanded = false,
+    }) => SizedBox.fromSize(
+      key: expanded ? null : _compactChartKey,
+      size: canvasSize,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(expanded ? 0 : 14),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SkyMapGestures(
+              camera: _view,
+              size: canvasSize,
+              manual: !_aiming,
+              centeredZoom: _tracking != null,
+              onTap: (localPosition) {
+                final labelId = _labelLayout.hit(localPosition);
+                if (labelId != null) {
+                  final label = directions
+                      .where((entry) => entry.$1.id == labelId)
+                      .firstOrNull;
+                  if (label != null) {
+                    _tapObject(label.$1);
+                    return;
+                  }
+                }
+                SkyObject? nearest;
+                var best = 17.0 * 17.0;
+                final camera = _view.value;
+                for (final (object, direction) in directions) {
+                  final pixel = camera.project(direction, canvasSize);
+                  if (pixel == null) continue;
+                  final delta = (pixel - localPosition).distanceSquared;
+                  if (delta < best) {
+                    best = delta;
+                    nearest = object;
+                  }
+                }
+                final picked = nearest;
+                if (picked != null) _tapObject(picked);
+              },
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  key: const ValueKey('sky-map-canvas'),
+                  painter: _SkyChart(
+                    points: directions,
+                    camera: _view,
+                    labelLayout: _labelLayout,
+                    labelText: _labelText,
+                    altitudeTextSize: MediaQuery.textScalerOf(
+                      context,
+                    ).scale(11),
+                    showCrosshair: _aiming && _aimReading != null,
+                    selectedId: _selection,
+                    grid: _showCoordinateGrid ? _coordinateGrid : null,
+                    constellations: _showConstellations
+                        ? _constellationLayer
+                        : null,
+                    frame: frame,
+                    showConstellationArtwork: _showConstellationArtwork,
+                    expanded: expanded,
+                    photoTransition: photoCandidates.isEmpty
+                        ? null
+                        : (view, size) {
+                            final target = closeUpTarget(view, size);
+                            return target == null
+                                ? null
+                                : (target.object.id, target.mix);
+                          },
                   ),
+                  child: const SizedBox.expand(),
                 ),
-                if (photoCandidates.isNotEmpty)
-                  IgnorePointer(child: closeUpPhoto(canvasSize, expanded)),
-                if (!expanded)
-                  Positioned(
-                    bottom: 6,
-                    left: 7,
-                    child: IgnorePointer(child: viewAltitude()),
-                  ),
-                if (_aiming && _aimReading != null)
-                  const IgnorePointer(
-                    child: Center(child: Icon(Icons.add, size: 32)),
-                  ),
-                Positioned(
-                  top: expanded ? safe.top + kToolbarHeight + 6 : 6,
-                  right: expanded ? safe.right + 7 : 7,
-                  child: Material(
-                    color: _skyOverlayColor,
-                    borderRadius: BorderRadius.circular(10),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (expanded || _aiming)
-                          _SkyZoomToolbar(controller: _view, canReset: !_aiming),
-                        IconButton(
-                          tooltip: _showCoordinateGrid
-                              ? 'Hide coordinate grid' : 'Show coordinate grid',
-                          isSelected: _showCoordinateGrid,
-                          onPressed: () => setState(() {
-                            _showCoordinateGrid = !_showCoordinateGrid;
-                          }),
-                          icon: const Icon(Icons.grid_off),
-                          selectedIcon: const Icon(Icons.grid_on),
+              ),
+            ),
+            if (photoCandidates.isNotEmpty)
+              IgnorePointer(child: closeUpPhoto(canvasSize, expanded)),
+            if (!expanded)
+              Positioned(
+                bottom: 6,
+                left: 7,
+                child: IgnorePointer(child: viewAltitude()),
+              ),
+            if (_aiming && _aimReading != null)
+              const IgnorePointer(
+                child: Center(child: Icon(Icons.add, size: 32)),
+              ),
+            Positioned(
+              top: expanded ? safe.top + kToolbarHeight + 6 : 6,
+              right: expanded ? safe.right + 7 : 7,
+              child: Material(
+                color: _skyOverlayColor,
+                borderRadius: BorderRadius.circular(10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (expanded || _aiming)
+                      _SkyZoomToolbar(
+                        controller: _view,
+                        canReset: !_aiming && _tracking == null,
+                      ),
+                    IconButton(
+                      tooltip: _showCoordinateGrid
+                          ? 'Hide coordinate grid'
+                          : 'Show coordinate grid',
+                      isSelected: _showCoordinateGrid,
+                      onPressed: () => setState(() {
+                        _showCoordinateGrid = !_showCoordinateGrid;
+                      }),
+                      icon: const Icon(Icons.grid_off),
+                      selectedIcon: const Icon(Icons.grid_on),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Constellation layers',
+                      constraints: const BoxConstraints(
+                        minWidth: 214,
+                        maxWidth: 280,
+                      ),
+                      icon: Icon(
+                        _showConstellations
+                            ? Icons.auto_awesome
+                            : Icons.auto_awesome_outlined,
+                      ),
+                      onSelected: (value) => setState(() {
+                        if (value == 'lines') {
+                          _showConstellations = !_showConstellations;
+                          if (!_showConstellations) {
+                            _showConstellationArtwork = false;
+                          }
+                        } else {
+                          _showConstellationArtwork =
+                              !_showConstellationArtwork;
+                          if (_showConstellationArtwork) {
+                            _showConstellations = true;
+                          }
+                        }
+                      }),
+                      itemBuilder: (_) => [
+                        CheckedPopupMenuItem(
+                          value: 'lines',
+                          checked: _showConstellations,
+                          child: const Text('Constellation lines and names'),
                         ),
-                        if (!expanded)
-                          IconButton(
-                            tooltip: 'Expand sky map',
-                            onPressed: _toggleExpandedMap,
-                            icon: const Icon(Icons.fullscreen),
-                          ),
+                        CheckedPopupMenuItem(
+                          value: 'art',
+                          checked:
+                              _showConstellations && _showConstellationArtwork,
+                          child: const Text('Constellation artwork'),
+                        ),
                       ],
                     ),
-                  ),
-                ),
-                if (!expanded)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            expanded ? 0 : 14,
-                          ),
-                          border: Border.all(color: colors.outlineVariant),
-                        ),
+                    if (!expanded)
+                      IconButton(
+                        tooltip: 'Expand sky map',
+                        onPressed: _toggleExpandedMap,
+                        icon: const Icon(Icons.fullscreen),
                       ),
+                  ],
+                ),
+              ),
+            ),
+            if (!expanded)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(expanded ? 0 : 14),
+                      border: Border.all(color: colors.outlineVariant),
                     ),
                   ),
-              ],
-            ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    Widget timeControls() => Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 3,
+      children: [
+        IconButton(
+          tooltip: 'Choose sky date and time',
+          onPressed: _chooseSkyTime,
+          icon: const Icon(Icons.calendar_month_outlined),
+        ),
+        IconButton(
+          tooltip: 'Rewind sky time',
+          onPressed: _mapTime.isAfter(firstSkyTime)
+              ? () => _playPreview(-1)
+              : null,
+          icon: const Icon(Icons.fast_rewind),
+        ),
+        IconButton(
+          tooltip: 'Pause sky simulation',
+          onPressed: _timeRate == 0 && _previewBase != null
+              ? null
+              : _pausePreview,
+          icon: const Icon(Icons.pause),
+        ),
+        IconButton(
+          tooltip: 'Fast-forward sky time',
+          onPressed: _mapTime.isBefore(lastSkyTime)
+              ? () => _playPreview(1)
+              : null,
+          icon: const Icon(Icons.fast_forward),
+        ),
+        PopupMenuButton<int>(
+          tooltip: 'Simulation speed',
+          initialValue: _speed,
+          onSelected: (speed) {
+            setState(() => _speed = speed);
+            if (_timeRate != 0) _playPreview(_timeRate.sign);
+          },
+          itemBuilder: (_) => [
+            for (final speed in [60, 600, 3600])
+              PopupMenuItem(value: speed, child: Text('$speed×')),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text('$_speed×'),
           ),
-        );
+        ),
+      ],
+    );
+
+    Widget timeToggle() => IconButton(
+      tooltip: _showTimeControls ? 'Hide time simulation' : 'Time simulation',
+      isSelected: _showTimeControls,
+      onPressed: () => setState(() => _showTimeControls = !_showTimeControls),
+      icon: const Icon(Icons.timelapse),
+    );
+
+    Widget trackButton(SkyObject object) => IconButton(
+      tooltip: _tracking?.id == object.id
+          ? 'Stop tracking object'
+          : 'Track selected object',
+      isSelected: _tracking?.id == object.id,
+      onPressed: () => _toggleTracking(object),
+      icon: const Icon(Icons.lock_open),
+      selectedIcon: const Icon(Icons.lock),
+    );
 
     Widget expandedSkyBody(BoxConstraints map) => Stack(
       fit: StackFit.expand,
@@ -1038,8 +1312,9 @@ class _SkyScreenState extends State<SkyScreen>
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     viewAltitude(),
+                    timeToggle(),
                     Text(
-                      '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
+                      '$_timeMode · $clockText UTC',
                       semanticsLabel: 'Sky time $clockText UTC',
                     ),
                     if (light == SkyLight.daylight)
@@ -1057,6 +1332,7 @@ class _SkyScreenState extends State<SkyScreen>
                             _zoomToSelected(selected, selectedPosition),
                         icon: const Icon(Icons.center_focus_strong),
                       ),
+                      trackButton(selected),
                     ],
                     if (_aimNotice case final note?)
                       Text(note, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -1066,6 +1342,8 @@ class _SkyScreenState extends State<SkyScreen>
                           : _resumeLive,
                       child: Text(_previewBase == null ? 'Pause' : 'Live now'),
                     ),
+                    if (_showTimeControls)
+                      SizedBox(width: double.infinity, child: timeControls()),
                   ],
                 ),
               ),
@@ -1088,7 +1366,7 @@ class _SkyScreenState extends State<SkyScreen>
                 icon: const Icon(Icons.fullscreen_exit),
               )
             : null,
-        title: const Text('Sky'),
+        title: const Text('Sky', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           if (_expandedMap && !_backToControls)
             IconButton(
@@ -1161,30 +1439,41 @@ class _SkyScreenState extends State<SkyScreen>
                     alignment: WrapAlignment.center,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: colors.surfaceContainerLow,
-                          border: Border.all(color: colors.outlineVariant),
+                      Tooltip(
+                        message: _showTimeControls
+                            ? 'Hide time simulation'
+                            : 'Time simulation',
+                        child: InkWell(
                           borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
+                          onTap: () => setState(
+                            () => _showTimeControls = !_showTimeControls,
                           ),
-                          child: Text(
-                            '${_previewBase == null ? 'Live' : 'Preview (paused)'} · $clockText UTC',
-                            semanticsLabel: 'Sky time $clockText UTC',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  color: _previewBase == null
-                                      ? colors.primary
-                                      : colors.secondary,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.surfaceContainerLow,
+                              border: Border.all(color: colors.outlineVariant),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              child: Text(
+                                '$_timeMode · $clockText UTC',
+                                semanticsLabel: 'Sky time $clockText UTC',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(
+                                      color: _previewBase == null
+                                          ? colors.primary
+                                          : colors.secondary,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -1254,11 +1543,15 @@ class _SkyScreenState extends State<SkyScreen>
                     if (!_aiming && _previewBase == null)
                       SizedBox(
                         width: inlineZoom ? null : constraints.maxWidth,
-                        child: _SkyZoomToolbar(controller: _view),
+                        child: _SkyZoomToolbar(
+                          controller: _view,
+                          canReset: _tracking == null,
+                        ),
                       ),
                   ],
                 ),
-                if (_previewBase != null)
+                if (_showTimeControls) timeControls(),
+                if (_previewBase != null && _timeRate == 0)
                   SizedBox(
                     width: 420,
                     child: Slider(
@@ -1296,7 +1589,10 @@ class _SkyScreenState extends State<SkyScreen>
                     ),
                   ),
                 if (!_aiming && _previewBase != null)
-                  _SkyZoomToolbar(controller: _view),
+                  _SkyZoomToolbar(
+                    controller: _view,
+                    canReset: _tracking == null,
+                  ),
                 if (_aimNotice case final notice?)
                   Padding(
                     padding: const EdgeInsets.all(8),
@@ -1324,8 +1620,9 @@ class _SkyScreenState extends State<SkyScreen>
                       object: selected,
                       position: selectedPosition,
                       equatorial: frame.equatorial(selected),
-                      onClear: () => setState(() => _selection = null),
+                      onClear: () => setState(() => _select(null)),
                       onPlan: () => _showObservingWindow(selected),
+                      trackAction: trackButton(selected),
                       nearbyAction: _NearbyAction(
                         view: _view,
                         size: canvasSize,
@@ -1360,12 +1657,14 @@ class _SkyScreenState extends State<SkyScreen>
                             ),
                             Slider(
                               min: 2,
-                              max: 6.5,
-                              divisions: 9,
+                              max: 7,
+                              divisions: 10,
                               value: _magnitude,
                               label: _magnitude.toStringAsFixed(1),
-                              onChanged: (value) =>
-                                  setState(() => _magnitude = value),
+                              onChanged: (value) => setState(() {
+                                _magnitude = value;
+                                _filterPlottedStars();
+                              }),
                               semanticFormatterCallback: (value) =>
                                   'Star magnitude limit ${value.toStringAsFixed(1)}',
                             ),
@@ -1405,10 +1704,15 @@ class _SkyScreenState extends State<SkyScreen>
                             ),
                             SizedBox(height: 8),
                             Text(
-                              'Planet positions: NASA/JPL approximate elements, '
-                              'ssd.jpl.nasa.gov/planets/approx_pos.html. '
-                              'Lunar approximation: Paul Schlyter, '
-                              'stjarnhimlen.se/comp/ppcomp.html.',
+                              'Constellation figures: adapted from d3-celestial by Olaf Frohn '
+                              '(BSD 3-Clause); traditional stick figures, not IAU boundaries.',
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Offline positions adapted from Astronomy Engine '
+                              '(VSOP87B planets and Improved Lunar Ephemeris). Checked against sampled '
+                              'NASA/JPL Horizons positions. Sea level, no refraction or terrain; '
+                              '1800–2050.',
                             ),
                           ],
                         ),
@@ -1831,13 +2135,14 @@ class _ObjectCard extends StatelessWidget {
     required this.onPlan,
     required this.onShowOnMap,
     this.nearbyAction,
+    this.trackAction,
   });
   final SkyObject object;
   final Horizon position;
   final Equatorial equatorial;
   final VoidCallback onClear, onPlan;
   final VoidCallback? onShowOnMap;
-  final Widget? nearbyAction;
+  final Widget? nearbyAction, trackAction;
 
   @override
   Widget build(BuildContext context) {
@@ -1855,6 +2160,7 @@ class _ObjectCard extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
+                ?trackAction,
                 IconButton(
                   onPressed: onClear,
                   tooltip: 'Clear selected object',
@@ -1927,6 +2233,9 @@ class _SkyChart extends CustomPainter {
     required this.selectedId,
     this.photoTransition,
     this.grid,
+    this.constellations,
+    required this.frame,
+    this.showConstellationArtwork = false,
     this.expanded = false,
   }) : super(repaint: camera);
   final List<(SkyObject, SkyDirection)> points;
@@ -1938,6 +2247,9 @@ class _SkyChart extends CustomPainter {
   final String? selectedId;
   final (String, double)? Function(SkyCamera, Size)? photoTransition;
   final SkyCoordinateGrid? grid;
+  final SkyConstellationLayer? constellations;
+  final SkyFrame frame;
+  final bool showConstellationArtwork;
   final bool expanded;
 
   @override
@@ -1982,8 +2294,13 @@ class _SkyChart extends CustomPainter {
       if (showCrosshair)
         Rect.fromCenter(center: bounds.center, width: 28, height: 28),
     ];
-    grid?.paint(canvas, view, size, fixed,
-      fontSize: altitudeTextSize, expanded: expanded,
+    grid?.paint(
+      canvas,
+      view,
+      size,
+      fixed,
+      fontSize: altitudeTextSize,
+      expanded: expanded,
     );
     if (horizon.length >= 2) {
       canvas.drawLine(
@@ -2015,6 +2332,15 @@ class _SkyChart extends CustomPainter {
         fixed.add(_fixedLabel(canvas, name, p));
       }
     }
+    constellations?.paint(
+      canvas,
+      view,
+      size,
+      fixed,
+      frame: frame,
+      fontSize: altitudeTextSize,
+      showArtwork: showConstellationArtwork,
+    );
     double starCore(SkyObject star) =>
         (2.4 - star.magnitude * .27).clamp(.65, 3.0).toDouble();
     bool isStar(SkyObject object) => !object.isPlanetary && !object.isDeepSky;
@@ -2162,7 +2488,9 @@ class _SkyChart extends CustomPainter {
           anchor,
           math.max(8.5, radius(object) + 1.5),
           Paint()
-            ..color = const Color(0xff80f2ed).withAlpha((markerOpacity(object) * 255).round())
+            ..color = const Color(
+              0xff80f2ed,
+            ).withAlpha((markerOpacity(object) * 255).round())
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.4,
         );
@@ -2189,7 +2517,8 @@ class _SkyChart extends CustomPainter {
     final radii = <String, double>{};
     final requests = <SkyLabelRequest>[];
     final coveredLabel = transition != null && transition.$2 >= .53
-        ? transition.$1 : null;
+        ? transition.$1
+        : null;
     for (final (object, anchor, symbol, selected) in labels) {
       if (object.id == coveredLabel) continue;
       final painter = labelText.painter(
@@ -2274,6 +2603,8 @@ class _SkyChart extends CustomPainter {
       oldDelegate.selectedId != selectedId ||
       oldDelegate.photoTransition != photoTransition ||
       oldDelegate.grid != grid ||
+      oldDelegate.constellations != constellations ||
+      oldDelegate.showConstellationArtwork != showConstellationArtwork ||
       oldDelegate.expanded != expanded ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||
       oldDelegate.showCrosshair != showCrosshair;
