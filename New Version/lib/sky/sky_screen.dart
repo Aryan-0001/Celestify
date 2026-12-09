@@ -7,7 +7,9 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../ui/sky_night_vision.dart';
 import 'device_sky.dart';
 import 'nearby_sky_objects.dart';
 import 'observer_location.dart';
@@ -17,6 +19,9 @@ import 'sky_coordinate_grid.dart';
 import 'sky_constellation_layer.dart';
 import 'sky_label_layout.dart';
 import 'sky_math.dart';
+import 'sky_milky_way_layer.dart';
+import 'sky_orbit_picker.dart';
+import 'sky_orbits.dart';
 import 'sky_photo_overlay.dart';
 import 'sky_profile_catalog.dart';
 import 'sky_profile_sheet.dart';
@@ -24,6 +29,7 @@ import 'sky_map_gestures.dart';
 import 'sky_search_index.dart';
 import 'sky_symbols.dart';
 import 'sky_time.dart';
+import 'sky_visibility_graph.dart';
 import 'tonight.dart';
 import 'tonight_dialog.dart';
 
@@ -33,7 +39,7 @@ const _skyOverlayColor = Color(0xec0d0d11);
 
 const _catalogLoadTimeout = Duration(seconds: 10);
 
-enum _ProfileAction { closeUp, track }
+enum _ProfileAction { closeUp, track, plan }
 
 const _catalogAssets = ['assets/sky_stars.json', 'assets/sky_deep_sky.json'];
 
@@ -78,6 +84,19 @@ class _SkyScreenState extends State<SkyScreen>
   final _labelText = _SkyLabelTextCache();
   final _coordinateGrid = SkyCoordinateGrid();
   bool _showCoordinateGrid = true;
+  final _milkyWay = SkyMilkyWayLayer();
+  bool _showMilkyWay = false;
+  bool _showOrbits = false;
+  SkyOrbitTrack? _trackedOrbit;
+  SkyOrbitTrack? _importedIss;
+  bool _issChanged = false;
+  bool _orbitDialogOpen = false;
+  static const _issKey = 'celestify.sky.iss-tle.v1';
+
+  List<SkyOrbitTrack> get _orbits => [
+    for (final track in defaultSkyOrbits)
+      track.id == SkyOrbitTrack.issId ? _importedIss ?? track : track,
+  ];
   final _constellationLayer = SkyConstellationLayer();
   bool _showConstellations = false;
   bool _showConstellationArtwork = false;
@@ -173,6 +192,12 @@ class _SkyScreenState extends State<SkyScreen>
             paused: _previewBase != null && _timeRate == 0,
             horizonWindow: window,
             isTracking: wasTracking,
+            onPlan: position == null
+                ? null
+                : () {
+                    if (sheet?.isCurrent == true)
+                      Navigator.pop(context, _ProfileAction.plan);
+                  },
             onTrack: position == null
                 ? null
                 : () {
@@ -194,6 +219,11 @@ class _SkyScreenState extends State<SkyScreen>
       // A pop result arrives while the sheet is still in the overlay. Do not
       // replace the chart tree (and its inherited dependencies) mid-dismissal.
       await sheetRemoved;
+      if (action == _ProfileAction.plan &&
+          _skyRouteIsCurrent &&
+          position != null) {
+        _showObservingWindow(object);
+      }
       if (action == _ProfileAction.track &&
           _skyRouteIsCurrent &&
           position != null) {
@@ -228,6 +258,7 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   void _select(String? id) {
+    _trackedOrbit = null;
     if (_tracking?.id != id) _tracking = null;
     _selection = id;
   }
@@ -243,7 +274,7 @@ class _SkyScreenState extends State<SkyScreen>
     }
     if (_aiming) _stopAim();
     setState(() {
-      _selection = object.id;
+      _select(object.id);
       _tracking = object;
     });
     _refreshSearchSky();
@@ -330,6 +361,7 @@ class _SkyScreenState extends State<SkyScreen>
     }
     setState(() {
       _tracking = null;
+      _trackedOrbit = null;
       _closeUpId = null;
       _closeUpDirection = null;
       _manualView = _view.value;
@@ -408,13 +440,19 @@ class _SkyScreenState extends State<SkyScreen>
     _loadCatalogs();
     unawaited(_loadPhotoIndex());
     _loadObserver();
+    unawaited(_loadIssElements());
     _startClock();
   }
 
   void _startClock() {
     _clock?.cancel();
     if (_previewBase == null) {
-      _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+      _clock = Timer.periodic(
+        _showOrbits
+            ? const Duration(milliseconds: 250)
+            : const Duration(seconds: 1),
+        (_) => _tick(),
+      );
     } else if (_timeRate != 0) {
       const step = Duration(milliseconds: 250);
       var previous = 0;
@@ -452,6 +490,14 @@ class _SkyScreenState extends State<SkyScreen>
   }
 
   void _refreshSearchSky() {
+    if (_trackedOrbit case final track?) {
+      final sample = track.positionAt(_mapTime, _lat, _lon);
+      if (sample != null && !_aiming) {
+        _view.value = _view.value.lookLevel(
+          SkyDirection.fromHorizon(sample.horizon),
+        );
+      }
+    }
     final search = _activeSearch;
     final anchor = _closeUpDirection;
     final camera = _view.value;
@@ -651,6 +697,12 @@ class _SkyScreenState extends State<SkyScreen>
                   'Astronomical darkness uses the Sun below −18°. Moonlight, '
                   'light pollution, terrain and weather are not modeled.',
                 ),
+                const SizedBox(height: 16),
+                SkyVisibilityGraph(window: window),
+                if (window.twilight case final schedule?) ...[
+                  const SizedBox(height: 16),
+                  AstronomicalTwilightSummary(schedule: schedule),
+                ],
               ],
               const SizedBox(height: 12),
               const Text(
@@ -681,6 +733,7 @@ class _SkyScreenState extends State<SkyScreen>
     _view.dispose();
     _labelText.dispose();
     _coordinateGrid.dispose();
+    _milkyWay.dispose();
     _constellationLayer.dispose();
     _pageScroll.dispose();
     super.dispose();
@@ -903,13 +956,148 @@ class _SkyScreenState extends State<SkyScreen>
     return bodies().where((object) => object.id == id).firstOrNull;
   }
 
+  Future<void> _loadIssElements() async {
+    try {
+      final text = await SharedPreferencesAsync().getString(_issKey);
+      if (mounted && !_issChanged && text != null) {
+        final track = SkyOrbitTrack.parseTle(text);
+        setState(() => _importedIss = track);
+      }
+    } catch (_) {
+      // Damaged or unavailable storage never blocks the bundled data.
+    }
+  }
+
+  Future<void> _saveIssElements(SkyOrbitTrack? track) async {
+    setState(() {
+      _issChanged = true;
+      _importedIss = track;
+      if (track != null) _showOrbits = true;
+      if (_trackedOrbit?.id == SkyOrbitTrack.issId) {
+        _trackedOrbit = track;
+      }
+    });
+    _startClock();
+    _refreshSearchSky();
+    try {
+      final preferences = SharedPreferencesAsync();
+      final data = track?.tleText;
+      if (data == null) {
+        await preferences.remove(_issKey);
+      } else {
+        await preferences.setString(_issKey, data);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('ISS data applies for this session only.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _chooseOrbit({String? focusId}) async {
+    if (_orbitDialogOpen || !_skyRouteIsCurrent) return;
+    _orbitDialogOpen = true;
+    try {
+      Future<Object?>? removed;
+      final choice = await showDialog<SkyOrbitChoice>(
+        context: context,
+        builder: (context) {
+          removed ??= ModalRoute.of(context)?.completed;
+          final list = _orbits;
+          return SkyOrbitPicker(
+            tracks: focusId == null
+                ? list
+                : [
+                    ...list.where((track) => track.id == focusId),
+                    ...list.where((track) => track.id != focusId),
+                  ],
+            time: _mapTime,
+            latitude: _lat,
+            longitude: _lon,
+            hasImportedIss: _importedIss != null,
+            selectedId: _trackedOrbit?.id,
+          );
+        },
+      );
+      await removed;
+      if (!_skyRouteIsCurrent || choice == null) return;
+      if (choice.action == SkyOrbitAction.importIss) {
+        final track = await readIssTle(context);
+        if (mounted && track != null) {
+          await _saveIssElements(track);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'ISS elements updated · ${orbitUtc(track.epoch)}',
+                ),
+              ),
+            );
+          }
+        }
+        return;
+      }
+      if (choice.action == SkyOrbitAction.restoreIss) {
+        await _saveIssElements(null);
+        return;
+      }
+      final track = choice.track;
+      if (track == null) return;
+      if (_trackedOrbit?.id == track.id &&
+          choice.action == SkyOrbitAction.track) {
+        setState(() => _trackedOrbit = null);
+        return;
+      }
+      if (_aiming) _stopAim();
+      setState(() {
+        _select(null);
+        _closeUpId = null;
+        _closeUpDirection = null;
+        _trackedOrbit = track;
+        _showOrbits = true;
+        if (choice.action == SkyOrbitAction.previewEpoch) {
+          _previewBase = boundedSkyTime(track.epoch);
+          _offset = Duration.zero;
+          _timeRate = 0;
+        }
+      });
+      _startClock();
+      _refreshSearchSky();
+    } finally {
+      _orbitDialogOpen = false;
+    }
+  }
+
+  Future<void> _toggleMilkyWay() async {
+    setState(() => _showMilkyWay = !_showMilkyWay);
+    if (!_showMilkyWay) return;
+    await _milkyWay.load();
+    if (mounted && _showMilkyWay) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final frame = SkyFrame(_mapTime, _lat, _lon);
     final colors = Theme.of(context).colorScheme;
+    final nightVision = SkyNightVision.of(context);
     final bodies = frame.solarSystem();
     final selected = _selectedAt(() => bodies);
     final selectedPosition = selected == null ? null : frame.position(selected);
+    final orbitLock = _trackedOrbit;
+    final orbitSamples = <(SkyOrbitTrack, SkyOrbitPosition)>[
+      if (_showOrbits)
+        for (final track in _orbits)
+          if (track.positionAt(_mapTime, _lat, _lon) case final point?)
+            (track, point),
+    ];
+    final orbitLockPoint = orbitSamples
+        .where((entry) => entry.$1.id == orbitLock?.id)
+        .firstOrNull
+        ?.$2;
     final photoAssetsById = {
       for (final id in skyPhotographedIds(_photoAssets))
         id: skyPhotoAsset(id, _photoAssets)!,
@@ -1052,10 +1240,14 @@ class _SkyScreenState extends State<SkyScreen>
               camera: _view,
               size: canvasSize,
               manual: !_aiming,
-              centeredZoom: _tracking != null,
+              centeredZoom: _tracking != null || orbitLockPoint != null,
               onTap: (localPosition) {
                 final labelId = _labelLayout.hit(localPosition);
                 if (labelId != null) {
+                  if (orbitSamples.any((entry) => entry.$1.id == labelId)) {
+                    unawaited(_chooseOrbit(focusId: labelId));
+                    return;
+                  }
                   final label = directions
                       .where((entry) => entry.$1.id == labelId)
                       .firstOrNull;
@@ -1067,6 +1259,17 @@ class _SkyScreenState extends State<SkyScreen>
                 SkyObject? nearest;
                 var best = 17.0 * 17.0;
                 final camera = _view.value;
+                for (final (track, point) in orbitSamples) {
+                  final pixel = camera.project(
+                    SkyDirection.fromHorizon(point.horizon),
+                    canvasSize,
+                  );
+                  if (pixel != null &&
+                      (pixel - localPosition).distanceSquared < best) {
+                    unawaited(_chooseOrbit(focusId: track.id));
+                    return;
+                  }
+                }
                 for (final (object, direction) in directions) {
                   final pixel = camera.project(direction, canvasSize);
                   if (pixel == null) continue;
@@ -1097,6 +1300,9 @@ class _SkyScreenState extends State<SkyScreen>
                         ? _constellationLayer
                         : null,
                     frame: frame,
+                    milkyWay: _showMilkyWay ? _milkyWay : null,
+                    orbitSamples: orbitSamples,
+                    orbitLockId: orbitLock?.id,
                     showConstellationArtwork: _showConstellationArtwork,
                     expanded: expanded,
                     photoTransition: photoCandidates.isEmpty
@@ -1136,7 +1342,8 @@ class _SkyScreenState extends State<SkyScreen>
                     if (expanded || _aiming)
                       _SkyZoomToolbar(
                         controller: _view,
-                        canReset: !_aiming && _tracking == null,
+                        canReset:
+                            !_aiming && _tracking == null && orbitLock == null,
                       ),
                     IconButton(
                       tooltip: _showCoordinateGrid
@@ -1150,7 +1357,7 @@ class _SkyScreenState extends State<SkyScreen>
                       selectedIcon: const Icon(Icons.grid_on),
                     ),
                     PopupMenuButton<String>(
-                      tooltip: 'Constellation layers',
+                      tooltip: 'Sky layers',
                       constraints: const BoxConstraints(
                         minWidth: 214,
                         maxWidth: 280,
@@ -1160,21 +1367,59 @@ class _SkyScreenState extends State<SkyScreen>
                             ? Icons.auto_awesome
                             : Icons.auto_awesome_outlined,
                       ),
-                      onSelected: (value) => setState(() {
-                        if (value == 'lines') {
-                          _showConstellations = !_showConstellations;
-                          if (!_showConstellations) {
-                            _showConstellationArtwork = false;
+                      onSelected: (value) {
+                        if (value == 'red') {
+                          if (nightVision != null) {
+                            nightVision.value = !nightVision.value;
                           }
+                        } else if (value == 'milky') {
+                          unawaited(_toggleMilkyWay());
+                        } else if (value == 'orbitCatalog') {
+                          unawaited(_chooseOrbit());
+                        } else if (value == 'orbits') {
+                          setState(() {
+                            _showOrbits = !_showOrbits;
+                            if (!_showOrbits) _trackedOrbit = null;
+                          });
+                          _startClock();
                         } else {
-                          _showConstellationArtwork =
-                              !_showConstellationArtwork;
-                          if (_showConstellationArtwork) {
-                            _showConstellations = true;
-                          }
+                          setState(() {
+                            if (value == 'lines') {
+                              _showConstellations = !_showConstellations;
+                              if (!_showConstellations) {
+                                _showConstellationArtwork = false;
+                              }
+                            } else {
+                              _showConstellationArtwork =
+                                  !_showConstellationArtwork;
+                              if (_showConstellationArtwork) {
+                                _showConstellations = true;
+                              }
+                            }
+                          });
                         }
-                      }),
+                      },
                       itemBuilder: (_) => [
+                        CheckedPopupMenuItem(
+                          value: 'milky',
+                          checked: _showMilkyWay,
+                          child: const Text('Milky Way'),
+                        ),
+                        CheckedPopupMenuItem(
+                          value: 'orbits',
+                          checked: _showOrbits,
+                          child: const Text('Orbit markers'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'orbitCatalog',
+                          child: Text('Offline orbit catalogue'),
+                        ),
+                        if (nightVision != null)
+                          CheckedPopupMenuItem(
+                            value: 'red',
+                            checked: nightVision.value,
+                            child: const Text('Red night vision'),
+                          ),
                         CheckedPopupMenuItem(
                           value: 'lines',
                           checked: _showConstellations,
@@ -1281,6 +1526,31 @@ class _SkyScreenState extends State<SkyScreen>
       selectedIcon: const Icon(Icons.lock),
     );
 
+    Widget orbitStatus() => Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton(
+          onPressed: () => _chooseOrbit(focusId: orbitLock?.id),
+          child: Text(
+            orbitLock == null
+                ? (orbitSamples.isEmpty
+                      ? 'No orbital data at this date'
+                      : 'Offline orbit catalogue')
+                : orbitLockPoint == null
+                ? '${orbitLock.name} · no valid position'
+                : '${orbitLock.name} · Alt ${orbitLockPoint.horizon.alt.toStringAsFixed(1)}°',
+          ),
+        ),
+        if (orbitLock != null)
+          IconButton(
+            tooltip: 'Stop tracking orbit',
+            onPressed: () => setState(() => _trackedOrbit = null),
+            icon: const Icon(Icons.lock_outlined),
+          ),
+      ],
+    );
+
     Widget expandedSkyBody(BoxConstraints map) => Stack(
       fit: StackFit.expand,
       children: [
@@ -1334,6 +1604,7 @@ class _SkyScreenState extends State<SkyScreen>
                       ),
                       trackButton(selected),
                     ],
+                    if (_showOrbits) orbitStatus(),
                     if (_aimNotice case final note?)
                       Text(note, maxLines: 2, overflow: TextOverflow.ellipsis),
                     TextButton(
@@ -1357,6 +1628,9 @@ class _SkyScreenState extends State<SkyScreen>
       extendBodyBehindAppBar: _expandedMap,
       backgroundColor: _expandedMap ? Colors.black : null,
       appBar: AppBar(
+        systemOverlayStyle: nightVision?.value == true
+            ? skyNightSystemBars
+            : null,
         backgroundColor: _expandedMap ? _skyOverlayColor : null,
         surfaceTintColor: _expandedMap ? Colors.transparent : null,
         leading: _expandedMap && _backToControls
@@ -1545,7 +1819,7 @@ class _SkyScreenState extends State<SkyScreen>
                         width: inlineZoom ? null : constraints.maxWidth,
                         child: _SkyZoomToolbar(
                           controller: _view,
-                          canReset: _tracking == null,
+                          canReset: _tracking == null && orbitLock == null,
                         ),
                       ),
                   ],
@@ -1591,7 +1865,7 @@ class _SkyScreenState extends State<SkyScreen>
                 if (!_aiming && _previewBase != null)
                   _SkyZoomToolbar(
                     controller: _view,
-                    canReset: _tracking == null,
+                    canReset: _tracking == null && orbitLock == null,
                   ),
                 if (_aimNotice case final notice?)
                   Padding(
@@ -1599,6 +1873,7 @@ class _SkyScreenState extends State<SkyScreen>
                     child: Text(notice, textAlign: TextAlign.center),
                   ),
                 Center(child: skyMap(canvasSize)),
+                if (_showOrbits) orbitStatus(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: Center(
@@ -1706,6 +1981,17 @@ class _SkyScreenState extends State<SkyScreen>
                             Text(
                               'Constellation figures: adapted from d3-celestial by Olaf Frohn '
                               '(BSD 3-Clause); traditional stick figures, not IAU boundaries.',
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Milky Way: optical photometry from ESA/Gaia/DPAC. '
+                              'Tone-mapped for display, not a visibility prediction.',
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'Orbit data: CelesTrak SGP4 elements for ISS and Hubble, and NASA/JPL '
+                              'Horizons for bundled minor bodies. Dates are limited to '
+                              'the validity window shown for each object.',
                             ),
                             SizedBox(height: 8),
                             Text(
@@ -2234,6 +2520,9 @@ class _SkyChart extends CustomPainter {
     this.photoTransition,
     this.grid,
     this.constellations,
+    this.milkyWay,
+    this.orbitSamples = const [],
+    this.orbitLockId,
     required this.frame,
     this.showConstellationArtwork = false,
     this.expanded = false,
@@ -2248,6 +2537,9 @@ class _SkyChart extends CustomPainter {
   final (String, double)? Function(SkyCamera, Size)? photoTransition;
   final SkyCoordinateGrid? grid;
   final SkyConstellationLayer? constellations;
+  final SkyMilkyWayLayer? milkyWay;
+  final List<(SkyOrbitTrack, SkyOrbitPosition)> orbitSamples;
+  final String? orbitLockId;
   final SkyFrame frame;
   final bool showConstellationArtwork;
   final bool expanded;
@@ -2257,6 +2549,7 @@ class _SkyChart extends CustomPainter {
     final view = camera.value;
     final bounds = Offset.zero & size;
     canvas.drawRect(bounds, Paint()..color = Colors.black);
+    milkyWay?.paint(canvas, view, size, frame: frame, nightRed: false);
     // Clip the translucent ground wash to altitudes below zero in the
     // current camera. Catalog markers and labels are drawn above it.
     final corners = [
@@ -2369,7 +2662,12 @@ class _SkyChart extends CustomPainter {
     final galaxies = <(SkyObject, Offset, SkySymbol, bool)>[];
     final nebulae = <(SkyObject, Offset, SkySymbol, bool)>[];
     final other = <(SkyObject, Offset, SkySymbol, bool)>[];
-    final quota = (size.width * size.height / 1100).round().clamp(16, 100);
+    final quota = skyLabelBudget(
+      size,
+      view.zoom,
+      textScale: altitudeTextSize / 11,
+    );
+    final labelCells = <(int, int), int>{};
     final fill = Paint();
     final outline = Paint()
       ..style = PaintingStyle.stroke
@@ -2510,7 +2808,18 @@ class _SkyChart extends CustomPainter {
       ) {
         final index = group.isEven ? row * 3 + group ~/ 2 : row;
         final entries = groups[group];
-        if (index < entries.length) labels.add(entries[index]);
+        if (index >= entries.length) continue;
+        final entry = entries[index];
+        // At wide fields, prevent a localized cluster from consuming the
+        // whole label budget. Markers remain individually tappable.
+        if (view.zoom < 2.2) {
+          final anchor = entry.$2;
+          final cell = ((anchor.dx / 76).floor(), (anchor.dy / 49).floor());
+          final used = labelCells[cell] ?? 0;
+          if (used >= 2) continue;
+          labelCells[cell] = used + 1;
+        }
+        labels.add(entry);
       }
     }
     final text = <String, TextPainter>{};
@@ -2535,6 +2844,39 @@ class _SkyChart extends CustomPainter {
       );
       requests.add((
         id: object.id,
+        anchor: anchor,
+        textSize: painter.size,
+        selected: selected,
+      ));
+    }
+    for (final (track, point) in orbitSamples) {
+      final anchor = view.project(
+        SkyDirection.fromHorizon(point.horizon),
+        size,
+      );
+      if (anchor == null || !labelBounds.contains(anchor)) continue;
+      final selected = track.id == orbitLockId;
+      final ink = Paint()
+        ..color = selected ? const Color(0xff80f2ed) : const Color(0xffe2d499)
+        ..strokeWidth = 1.3
+        ..style = PaintingStyle.stroke;
+      final path = Path()
+        ..moveTo(anchor.dx, anchor.dy - 5)
+        ..lineTo(anchor.dx + 5, anchor.dy)
+        ..lineTo(anchor.dx, anchor.dy + 5)
+        ..lineTo(anchor.dx - 5, anchor.dy)
+        ..close();
+      canvas.drawPath(path, ink);
+      if (selected) canvas.drawCircle(anchor, 8.5, ink);
+      final painter = labelText.painter(
+        track.name,
+        selected,
+        labelBounds.width,
+      );
+      text[track.id] = painter;
+      radii[track.id] = selected ? 9.5 : 6.5;
+      requests.insert(0, (
+        id: track.id,
         anchor: anchor,
         textSize: painter.size,
         selected: selected,
@@ -2604,6 +2946,9 @@ class _SkyChart extends CustomPainter {
       oldDelegate.photoTransition != photoTransition ||
       oldDelegate.grid != grid ||
       oldDelegate.constellations != constellations ||
+      oldDelegate.milkyWay != milkyWay ||
+      oldDelegate.orbitSamples != orbitSamples ||
+      oldDelegate.orbitLockId != orbitLockId ||
       oldDelegate.showConstellationArtwork != showConstellationArtwork ||
       oldDelegate.expanded != expanded ||
       oldDelegate.altitudeTextSize != altitudeTextSize ||

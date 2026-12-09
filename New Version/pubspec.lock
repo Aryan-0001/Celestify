@@ -392,6 +392,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.1"
+  satellite_observer:
+    dependency: "direct main"
+    description:
+      name: satellite_observer
+      sha256: "39c57843b8d92c6c9e63f362afb135973bd00956471ba50428801217661dca83"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.1"
   shared_preferences:
     dependency: "direct main"
     description:

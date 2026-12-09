@@ -4,14 +4,18 @@ import 'home/developer_about.dart';
 import 'home/tonight_preview.dart';
 import 'sky/observer_location.dart';
 import 'sky/sky_screen.dart';
+import 'sky/sky_visibility_graph.dart';
 import 'sky/tonight.dart';
 import 'stacking/stacking_screen.dart';
 import 'ui/celestify_recovery.dart';
 import 'ui/celestify_theme.dart';
+import 'ui/sky_night_vision.dart';
 
-void main() => runApp(CelestifyRecoveryHost(
-  buildApp: (observer) => CelestifyFeaturesApp(recoveryObserver: observer),
-));
+void main() => runApp(
+  CelestifyRecoveryHost(
+    buildApp: (observer) => CelestifyFeaturesApp(recoveryObserver: observer),
+  ),
+);
 
 class CelestifyFeaturesApp extends StatelessWidget {
   const CelestifyFeaturesApp({super.key, this.recoveryObserver});
@@ -24,6 +28,7 @@ class CelestifyFeaturesApp extends StatelessWidget {
       title: 'Celestify',
       debugShowCheckedModeBanner: false,
       theme: celestifyTheme(),
+      builder: (context, child) => SkyNightVision(child: child!),
       navigatorObservers: [if (recoveryObserver != null) recoveryObserver!],
       routes: {
         '/': (_) => const CelestifyHome(),
@@ -90,7 +95,12 @@ class _CelestifyHomeState extends State<CelestifyHome>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Celestify')),
+      appBar: AppBar(
+        title: const Text('Celestify'),
+        systemOverlayStyle: SkyNightVision.of(context)?.value == true
+            ? skyNightSystemBars
+            : null,
+      ),
       drawer: Drawer(
         child: SafeArea(
           child: ListView(
@@ -100,6 +110,13 @@ class _CelestifyHomeState extends State<CelestifyHome>
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
                 child: Text('Celestify', style: theme.textTheme.titleLarge),
               ),
+              if (SkyNightVision.of(context) case final night?)
+                SwitchListTile(
+                  secondary: const Icon(Icons.nightlight_outlined),
+                  title: const Text('Red night vision'),
+                  value: night.value,
+                  onChanged: (value) => night.value = value,
+                ),
               ListTile(
                 leading: const Icon(Icons.info_outline),
                 title: const Text('About the Developer'),
@@ -313,6 +330,25 @@ class _HomeHero extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(place, style: theme.textTheme.bodySmall),
+                          if (data.plan.moon case final moon?)
+                            Text(
+                              'Moon: ${moon.label} · ${(moon.illumination * 100).round()}% illuminated',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          if (data.plan.twilight case final schedule?)
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              childrenPadding: const EdgeInsets.only(bottom: 8),
+                              title: Text(
+                                'Twilight timings',
+                                style: theme.textTheme.labelLarge,
+                              ),
+                              expandedCrossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              children: [
+                                AstronomicalTwilightSummary(schedule: schedule),
+                              ],
+                            ),
                           const SizedBox(height: 6),
                           if (data.plan.darkStart == null)
                             const Text(
@@ -328,8 +364,11 @@ class _HomeHero extends StatelessWidget {
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(target.object.name),
+                                isThreeLine: true,
                                 subtitle: Text(
-                                  '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(target.best.toLocal()), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context))} · ${target.altitude.round()}° high',
+                                  'Best: ${observingDateTime(context, target.best)} · ${target.altitude.round()}° high'
+                                  '\nAbove 30°: ${observingRange(context, target.start, target.end)}'
+                                  '\n${target.moonPenalty >= .3 ? 'More moonlight' : 'Less moonlight'}',
                                 ),
                                 trailing: Icon(
                                   Icons.arrow_outward_rounded,
@@ -339,7 +378,7 @@ class _HomeHero extends StatelessWidget {
                                 onTap: () => openTarget(target),
                               ),
                             Text(
-                              'Best times use your device time zone. Weather not included.',
+                              'Visibility estimates use altitude and moonlight. Times use your device time zone; weather is not included.',
                               style: theme.textTheme.bodySmall,
                             ),
                           ],

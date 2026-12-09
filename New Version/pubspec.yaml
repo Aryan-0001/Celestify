@@ -1,7 +1,7 @@
 name: celestify_features
 description: Interactive astronomy tools for the Celestify Flutter project.
 publish_to: 'none'
-version: 0.2.0+11
+version: 0.3.0+12
 
 environment:
   sdk: '>=3.8.0 <4.0.0'
@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   file_picker: ^13.4.1
   image: ^4.13.1
+  satellite_observer: 1.0.1
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
 
@@ -27,3 +28,5 @@ flutter:
     - assets/sky_catalog_attribution.txt
     - assets/sky_constellation_attribution.txt
     - assets/sky_photos/
+    - assets/sky_milky_way_gaia.png
+    - assets/sky_milky_way_attribution.txt

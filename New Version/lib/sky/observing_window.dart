@@ -6,10 +6,96 @@ typedef HorizonCrossing = ({DateTime time, CrossingKind kind});
 typedef AltitudeSample = ({DateTime time, double altitude});
 typedef DarkObservingPeriod = ({DateTime start, DateTime end});
 
+const observingDuration = Duration(hours: 24);
+
+enum TwilightEventKind {
+  eveningStarts('Evening astronomical twilight starts'),
+  dusk('Astronomical dusk · darkness begins'),
+  dawn('Astronomical dawn · darkness ends'),
+  morningEnds('Morning astronomical twilight ends');
+
+  const TwilightEventKind(this.label);
+  final String label;
+}
+
+typedef TwilightEvent = ({DateTime time, TwilightEventKind kind});
+
+class TwilightSchedule {
+  const TwilightSchedule(this.events, this.darkPeriods);
+  final List<TwilightEvent> events;
+  final List<DarkObservingPeriod> darkPeriods;
+
+  bool get darkThroughout =>
+      darkPeriods.length == 1 &&
+      darkPeriods.single.end.difference(darkPeriods.single.start) ==
+          observingDuration;
+}
+
+/// Solar center crossings of −12° and −18° within the next 24 hours, plus
+/// contiguous darkness intervals. Clipped intervals are not dusk/dawn events.
+/// Source for twilight conventions: https://www.weather.gov/fsd/twilight.
+TwilightSchedule? twilightSchedule(
+  DateTime start,
+  double latitude,
+  double longitude,
+) {
+  start = start.toUtc();
+  final cache = <DateTime, double>{};
+  double sunAltitude(DateTime time) => cache.putIfAbsent(time, () {
+    final frame = SkyFrame(time, latitude, longitude);
+    final sun = frame.sun();
+    return sun == null ? double.nan : frame.position(sun).alt;
+  });
+  double darkness(DateTime time) =>
+      astronomicalDarkSunAltitude - sunAltitude(time);
+  final astronomical = scanAltitudeWindow(start, darkness);
+  if (astronomical == null) return null;
+  final nautical = scanAltitudeWindow(start, (time) => -12 - sunAltitude(time));
+  if (nautical == null) return null;
+  final events = <TwilightEvent>[
+    for (final event in astronomical.crossings)
+      (
+        time: event.time,
+        kind: event.kind == CrossingKind.rise
+            ? TwilightEventKind.dusk
+            : TwilightEventKind.dawn,
+      ),
+    for (final event in nautical.crossings)
+      (
+        time: event.time,
+        kind: event.kind == CrossingKind.rise
+            ? TwilightEventKind.eveningStarts
+            : TwilightEventKind.morningEnds,
+      ),
+  ]..sort((a, b) => a.time.compareTo(b.time));
+  final edges = [
+    start,
+    ...astronomical.crossings.map((event) => event.time),
+    start.add(observingDuration),
+  ];
+  final periods = <DarkObservingPeriod>[
+    for (var i = 0; i + 1 < edges.length; i++)
+      if (darkness(edges[i].add(edges[i + 1].difference(edges[i]) ~/ 2)) > 0)
+        (start: edges[i], end: edges[i + 1]),
+  ];
+  return TwilightSchedule(
+    List.unmodifiable(events),
+    List.unmodifiable(periods),
+  );
+}
+
 class ObservingWindow {
-  const ObservingWindow(this.peak, this.crossings, {this.darkPeriods});
+  const ObservingWindow(
+    this.peak,
+    this.crossings, {
+    this.darkPeriods,
+    this.samples = const [],
+    this.twilight,
+  });
   final AltitudeSample peak;
   final List<HorizonCrossing> crossings;
+  final List<AltitudeSample> samples;
+  final TwilightSchedule? twilight;
 
   /// Above the geometric horizon while the Sun is below −18°. Null means
   /// the model cannot determine darkness for the whole 24-hour window.
@@ -39,29 +125,26 @@ ObservingWindow? observingWindow(
   final geometric = scanAltitudeWindow(start, altitude);
   if (geometric == null || !includeDarkness) return geometric;
 
-  double darkness(DateTime instant) {
-    final frame = SkyFrame(instant, latitude, longitude);
-    final sun = frame.sun();
-    if (sun == null) return double.nan;
-    return astronomicalDarkSunAltitude - frame.position(sun).alt;
-  }
+  final twilight = twilightSchedule(start, latitude, longitude);
+  if (twilight == null) return geometric;
 
-  final daylightBoundary = scanAltitudeWindow(start, darkness);
-  if (daylightBoundary == null) return geometric;
-
-  // Both scans refine crossings independently, including short grazing
-  // intervals. Combine boundaries before deciding if each interval is dark.
+  // Intersect the refined up/dark boundaries before filtering the intervals.
   final cuts = {
     start,
     ...geometric.crossings.map((event) => event.time),
-    ...daylightBoundary.crossings.map((event) => event.time),
-    start.add(const Duration(hours: 24)),
+    for (final period in twilight.darkPeriods) ...[period.start, period.end],
+    start.add(observingDuration),
   }.toList()..sort();
   final darkPeriods = <DarkObservingPeriod>[];
   for (var i = 0; i + 1 < cuts.length; i++) {
     final a = cuts[i], b = cuts[i + 1];
     final mid = a.add(b.difference(a) ~/ 2);
-    if (altitude(mid) <= 0 || darkness(mid) <= 0) continue;
+    if (altitude(mid) <= 0 ||
+        !twilight.darkPeriods.any(
+          (period) => !mid.isBefore(period.start) && mid.isBefore(period.end),
+        )) {
+      continue;
+    }
     if (darkPeriods.isNotEmpty && darkPeriods.last.end == a) {
       final previous = darkPeriods.removeLast();
       darkPeriods.add((start: previous.start, end: b));
@@ -73,6 +156,8 @@ ObservingWindow? observingWindow(
     geometric.peak,
     geometric.crossings,
     darkPeriods: List.unmodifiable(darkPeriods),
+    samples: geometric.samples,
+    twilight: twilight,
   );
 }
 
@@ -147,5 +232,9 @@ ObservingWindow? scanAltitudeWindow(
       kind: up ? CrossingKind.rise : CrossingKind.set,
     ));
   }
-  return ObservingWindow(peak, List.unmodifiable(crossings));
+  return ObservingWindow(
+    peak,
+    List.unmodifiable(crossings),
+    samples: List.unmodifiable(ordered),
+  );
 }

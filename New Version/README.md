@@ -65,13 +65,14 @@ conditions can still prevent viewing. Search becomes available once the
 local catalog finishes loading and reuses its index while Sky is open.
 If the catalog does not load, Sky offers a retry without disabling Solar
 System search or the observer controls.
-The map updates once a second
-using the device clock. The star and Solar System
+The map updates once a second using the device clock, or four times a
+second when orbital markers are enabled. The star and Solar System
 calculations do not require your location to be shared with an external app.
 The bundled catalogs include 15,598 stars and 12,159 deep-sky objects.
 Sky labels plotted stars, bright deep-sky objects, and Solar System bodies
-by default. In crowded fields it prioritizes readable labels; zoom in or
-search for any catalog entry. Stars are dots, galaxies are ovals, and nebular
+by default. Wide views give priority to the brightest landmarks and limit
+labels in dense patches. Zoom in to reveal more names; no markers are
+removed by the adaptive name budget. Stars are dots, galaxies are ovals, and nebular
 objects are highlighted with irregular symbols whose colors indicate their
 catalog class, not their measured shape, size, or color.
 The Sun, Moon, and all seven other major planets are calculated separately.
@@ -100,14 +101,32 @@ to open **Time simulation**. Choose a date and time
 from 1800 through 2050, rewind or fast-forward at 60×, 600× or 3,600×,
 pause, or choose **Live now** to return to the actual time. The existing
 compact scrubber still steps in 15-minute increments within ±24 hours.
-Sky map times are UTC. The constellation layer menu beside the grid
-toggles the 88 traditional line figures and names and optional schematic
-artwork for six constellations in wide views. These lines are not IAU
-boundaries.
+Sky map times are UTC. The **Sky layers** menu beside the grid toggles
+the 88 traditional constellation figures, optional schematic artwork for
+six, the measured optical **Milky Way** backdrop from ESA/Gaia/DPAC,
+and offline orbit markers. Constellation figures are not IAU boundaries.
+The Milky Way layer is tone-mapped to show structure; it is not a forecast
+of naked-eye visibility.
+**Red night vision** tints the in-app display while on; it does not
+change the phone brightness or change exported photos. Disable it in
+the map layers menu or Home drawer. It starts off in a fresh session.
+
+The **Offline orbit catalogue** shows which dates are supported for
+each object. Select a fresh record to lock the chart to that moving
+object; it won't plot a stale position. The bundled ISS and Hubble elements cover three days on each side of
+their respective epochs. Paste newer CelesTrak ISS 2LE
+lines in the app to extend coverage locally, without connecting to any
+service. Older records can be explored by explicitly previewing their
+epoch. The bundled Ceres, Vesta, and 2P/Encke trajectories interpolate
+dated JPL samples within their stated coverage. In all cases, a plotted
+above-horizon position does not establish that the object is illuminated
+or visible. See [orbit data and validation](qa/sky_orbits.md).
 Object details include type, map coordinates and approximate rise/set
 crossings for the next 24 hours, plus distance, magnitude or apparent
 angular size when the catalog or ephemeris has that information.
-The separate 24-hour planner also shows the peak altitude.
+The separate 24-hour planner shows a full altitude graph, the horizon,
+dark periods and peak altitude. Its graph and twilight times use the
+device time zone, while the legacy rise/set list still uses UTC.
 The planner lists when that object is above
 the geometric horizon during
 [astronomical darkness](https://aa.usno.navy.mil/faq/RST_defs).
@@ -118,7 +137,9 @@ catalog attribution.
 **Tonight** ranks a shortlist of bright stars, deep-sky objects, and planets
 in the next continuous astronomical dark window from the map time. It favors
 higher targets and reduces the rank when the illuminated Moon is high and
-nearby. Windows are approximate 10-minute samples above 30° altitude. Times
+nearby. The guide also gives the Moon phase and illumination and the
+astronomical twilight crossings. Windows are approximate 10-minute
+samples above 30° altitude. Times
 are shown in the device's time zone (not inferred from observer coordinates).
 Tap a result to preview and center the chart at its best sampled time.
 Bookmarks save the target ID on the device; the Saved targets view shows

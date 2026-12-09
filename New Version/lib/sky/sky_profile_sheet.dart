@@ -83,6 +83,7 @@ class SkyProfileSheet extends StatelessWidget {
     this.photoAsset,
     this.onCloseUp,
     this.onTrack,
+    this.onPlan,
     this.isTracking = false,
     this.horizonWindow,
   });
@@ -91,7 +92,7 @@ class SkyProfileSheet extends StatelessWidget {
   final SkyFrame frame;
   final bool paused;
   final String? photoAsset;
-  final VoidCallback? onCloseUp, onTrack;
+  final VoidCallback? onCloseUp, onTrack, onPlan;
   final bool isTracking;
   final ObservingWindow? horizonWindow;
 
@@ -255,6 +256,15 @@ class SkyProfileSheet extends StatelessWidget {
                           )
                     else
                       const Text('Not available for this time window.'),
+                    if (onPlan case final plan?)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: plan,
+                          icon: const Icon(Icons.show_chart),
+                          label: const Text('Altitude graph'),
+                        ),
+                      ),
                   ],
                   if (fact != null) ...[
                     const SizedBox(height: 12),

@@ -32,6 +32,8 @@ Future<TonightPreview> _load() async => (
     darkEnd: _target.end,
     targets: [_target],
     ephemerisAvailable: true,
+    twilight: null,
+    moon: (time: _best, label: 'New Moon', illumination: .02),
   ),
 );
 
@@ -49,6 +51,8 @@ void main() {
 
     expect(find.text('Tonight’s top targets'), findsOneWidget);
     expect(find.text('Orion Nebula'), findsOneWidget);
+    expect(find.textContaining('Above 30°:'), findsOneWidget);
+    expect(find.textContaining('New Moon · 2% illuminated'), findsOneWidget);
     expect(find.text('Sky'), findsOneWidget);
     expect(find.text('Stacking'), findsOneWidget);
     expect(tester.takeException(), isNull);

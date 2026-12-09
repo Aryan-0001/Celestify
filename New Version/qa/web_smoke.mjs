@@ -374,14 +374,48 @@ async function main() {
   await viewport(width, height);
   await enableAccessibility();
   await locate(/Tonight’s top targets/);
+  if (process.env.CELESTIFY_OFFLINE_STAGE === '1') {
+    await locate(/Twilight timings/);
+    await locate(/Moon:.*illuminated/);
+    await tapHomeTool(homeSky);
+    await locate(/^Show Sky controls$/);
+    await tap(/^Sky layers$/);
+    await tap(/^Milky Way$/);
+    await sleep(450);
+    await tap(/^Sky layers$/);
+    await tap(/^Red night vision$/);
+    await sleep(330);
+    if (process.env.CELESTIFY_SIMULATION_SCREENSHOT) {
+      const {data} = await send('Page.captureScreenshot', {format: 'png'});
+      await writeFile(process.env.CELESTIFY_SIMULATION_SCREENSHOT, Buffer.from(data, 'base64'));
+    }
+    const network = {latency:0, downloadThroughput:-1, uploadThroughput:-1};
+    await send('Network.emulateNetworkConditions', {offline: true, ...network});
+    await tap(/^Sky layers$/);
+    await tap(/^Offline orbit catalogue$/);
+    await locate(/Orbital epoch:/);
+    const track = (await evaluate(labels)).find(({label}) => label === 'Track International Space Station');
+    await click(track ?? await locate(/^Preview a covered time$/));
+    await locate(/^Stop tracking orbit$/);
+    await locate(/International Space Station · Alt/);
+    await tap(/^Stop tracking orbit$/);
+    await openSearch('Moon');
+    await click(await searchRow('Moon', /(?:Above|Below) geometric horizon/));
+    await tap(/^Open observing planner$/);
+    await locate(/^Highest:/);
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(external, []);
+    console.log(`${width}×${height} browser smoke passed: Moon and twilight summary, Milky Way and red controls, offline orbital lock and visibility planner.`);
+    return;
+  }
   if (process.env.CELESTIFY_SIMULATION === '1') {
     await tapHomeTool(homeSky);
     await locate(/^Search sky objects$/);
     const expand = (await evaluate(labels)).find(({label}) => label === 'Expand sky map');
     if (expand) await click(expand);
-    await tap(/^Constellation layers$/);
+    await tap(/^Sky layers$/);
     await tap(/^Constellation lines and names$/);
-    await tap(/^Constellation layers$/);
+    await tap(/^Sky layers$/);
     await tap(/^Constellation artwork$/);
     await openSearch('Moon');
     await sleep(250);
@@ -419,7 +453,7 @@ async function main() {
   }
   if (process.env.CELESTIFY_HOME_ABOUT === '1') {
     await locate(/Default location/);
-    const target = await locate(/^[^\n]+\n[^\n]+° high$/);
+    const target = await locate(/^[^\n]+\nBest: [^\n]+° high(?:\n|$)/);
     await click(target);
     await locate(/^Live now$/);
     if (process.env.CELESTIFY_CLOSEUP === '1') {

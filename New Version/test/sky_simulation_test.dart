@@ -160,7 +160,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final button = find.byTooltip('Constellation layers');
+      final button = find.byTooltip('Sky layers');
       Future<void> choose(String item) async {
         await tester.tap(button);
         await tester.pumpAndSettle();
@@ -182,7 +182,11 @@ void main() {
         find.byType(CheckedPopupMenuItem<String>),
       );
       expect(
-        {for (final item in items) item.value: item.checked},
+        {
+          for (final item in items)
+            if (item.value == 'lines' || item.value == 'art')
+              item.value: item.checked,
+        },
         {'lines': true, 'art': false},
       );
       expect(tester.takeException(), isNull);

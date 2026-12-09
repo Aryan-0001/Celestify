@@ -1,4 +1,16 @@
+import 'dart:math' as math;
 import 'dart:ui';
+
+/// At wide fields, fewer catalog labels let landmarks stand out. The
+/// selected target and moving bodies are budgeted separately by the painter.
+int skyLabelBudget(Size viewport, double zoom, {double textScale = 1}) {
+  final density =
+      .42 + .58 * (math.log(math.max(1, zoom)) / math.log(8)).clamp(0, 1);
+  final scale = math.max(1, textScale);
+  return (viewport.width * viewport.height / 3550 * density / scale)
+      .round()
+      .clamp(9, 100);
+}
 
 typedef SkyLabelRequest = ({
   String id,

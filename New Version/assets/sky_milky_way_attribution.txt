@@ -1,0 +1,20 @@
+Milky Way texture: adapted from “The Milky Way in full colour from Gaia’s
+Data Release 4” (Cartesian/plate carrée projection in Galactic coordinates).
+Credit: ESA/Gaia/DPAC. Acknowledgements: Sandro Moreira, Andre Moitinho
+(Faculty of Sciences of the University of Lisbon), and Gaia Archive
+Visualisation Service (GAVS).
+Source and credited licence:
+https://www.esa.int/media/about-us/directorates/science/gaia/the-milky-way-in-full-colour-from-gaia-s-data-release-4
+Creative Commons Attribution-ShareAlike 3.0 IGO, as offered on that page:
+https://creativecommons.org/licenses/by-sa/3.0/igo/
+
+Input: gaia-dr4-rgb-cartesian-2000x1000.png
+SHA-256: 9ea21832d4f3b2bf5ed4b71a9ed5175528c013d656f69d130b64c628c2f98b02
+Changes: grayscale conversion, seam-aware blur, downsampling, alpha tone
+mapping and smooth polar taper. The bundled adaptation is available under
+the same CC BY-SA 3.0 IGO licence. Celestify projects it into the current
+view and applies a dim display tint. The result is an illustrative
+survey-based backdrop, not calibrated light levels or a visibility forecast.
+
+Coordinate reference: ESA Gaia DR4 documentation, section 4.1.10, eq. 4.84:
+https://gea.esac.esa.int/archive/documentation/GDR4/Data_processing/chap_cu3ast/sec_cu3ast_intro/ssec_cu3ast_intro_tansforms.html

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'tonight.dart';
+import 'sky_visibility_graph.dart';
 
 abstract interface class TonightBookmarks {
   Future<Set<String>> load();
@@ -75,12 +76,6 @@ class _TonightDialogState extends State<TonightDialog> {
     }
   }
 
-  String _local(BuildContext context, DateTime instant) {
-    final local = instant.toLocal();
-    final labels = MaterialLocalizations.of(context);
-    return '${labels.formatShortDate(local)} ${labels.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
-  }
-
   @override
   Widget build(BuildContext context) {
     final plan = widget.plan;
@@ -99,57 +94,70 @@ class _TonightDialogState extends State<TonightDialog> {
           children: [
             if (!plan.ephemerisAvailable)
               const Text(
-                'Sun and Moon positions are unavailable for this date.',
-              )
-            else if (start == null || end == null)
-              const Text(
-                'No astronomical darkness in the next 24 hours at this location.',
+                'Sun and Moon positions are unavailable for part of this date range.',
               )
             else ...[
-              Text(
-                'Dark period: ${_local(context, start)} to ${_local(context, end)}',
-              ),
+              if (plan.moon case final moon?)
+                Text(
+                  'Moon: ${moon.label} · ${(moon.illumination * 100).round()}% illuminated '
+                  'at ${observingDateTime(context, moon.time)}',
+                ),
+              if (plan.twilight case final schedule?) ...[
+                const SizedBox(height: 12),
+                AstronomicalTwilightSummary(schedule: schedule),
+                const SizedBox(height: 12),
+              ],
               const Text(
                 'Approximate times in your device’s local time zone. Predictions use altitude and Moon position, not weather or light pollution.',
               ),
-              const SizedBox(height: 8),
-              FilterChip(
-                label: const Text('Saved targets'),
-                selected: _savedOnly,
-                onSelected: _ready
-                    ? (on) => setState(() => _savedOnly = on)
-                    : null,
-              ),
-              if (targets.isEmpty)
-                Text(
-                  _savedOnly
-                      ? 'No saved targets are in this observing window.'
-                      : 'No shortlisted targets reach 30° above the horizon in this window.',
-                ),
-              for (final target in targets)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(target.object.name),
-                  subtitle: Text(
-                    '${_local(context, target.start)} to ${_local(context, target.end)}'
-                    '\nBest sample: ${_local(context, target.best)} · ${target.altitude.round()}° high'
-                    '\n${target.moonPenalty >= .3 ? 'More moonlight' : 'Less moonlight'} near this target',
+              if (start == null || end == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'No astronomical darkness in the next 24 hours at this location.',
                   ),
-                  onTap: () => Navigator.pop(context, target),
-                  trailing: IconButton(
-                    tooltip: _saved.contains(target.object.id)
-                        ? 'Remove saved target'
-                        : 'Save target',
-                    onPressed: !_ready || _updating
-                        ? null
-                        : () => _toggle(target.object.id),
-                    icon: Icon(
-                      _saved.contains(target.object.id)
-                          ? Icons.bookmark
-                          : Icons.bookmark_border,
+                )
+              else ...[
+                const SizedBox(height: 8),
+                Text('Dark period: ${observingRange(context, start, end)}'),
+                FilterChip(
+                  label: const Text('Saved targets'),
+                  selected: _savedOnly,
+                  onSelected: _ready
+                      ? (on) => setState(() => _savedOnly = on)
+                      : null,
+                ),
+                if (targets.isEmpty)
+                  Text(
+                    _savedOnly
+                        ? 'No saved targets are in this observing window.'
+                        : 'No shortlisted targets reach 30° above the horizon in this window.',
+                  ),
+                for (final target in targets)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(target.object.name),
+                    subtitle: Text(
+                      'Best: ${observingDateTime(context, target.best)} · ${target.altitude.round()}° high'
+                      '\nWindow above 30°: ${observingRange(context, target.start, target.end)}'
+                      '\n${target.moonPenalty >= .3 ? 'More moonlight' : 'Less moonlight'} near this target',
+                    ),
+                    onTap: () => Navigator.pop(context, target),
+                    trailing: IconButton(
+                      tooltip: _saved.contains(target.object.id)
+                          ? 'Remove saved target'
+                          : 'Save target',
+                      onPressed: !_ready || _updating
+                          ? null
+                          : () => _toggle(target.object.id),
+                      icon: Icon(
+                        _saved.contains(target.object.id)
+                            ? Icons.bookmark
+                            : Icons.bookmark_border,
+                      ),
                     ),
                   ),
-                ),
+              ],
             ],
             if (_notice case final notice?) Text(notice),
           ],
